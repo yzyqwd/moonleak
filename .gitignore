@@ -1,0 +1,23 @@
+# MoonBit build & cache outputs
+_build/
+target/
+.mooncakes/
+*.core
+*.wasm
+*.wat
+
+# Node / Playground build artifacts
+web/**/node_modules/
+web/**/dist/
+
+# Benchmark & temporary outputs
+bench/results/
+*.sarif
+*.tmp
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

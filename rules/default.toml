@@ -1,0 +1,38 @@
+# MoonLeak Built-in Ruleset (Gitleaks TOML Compatible Schema)
+# Full 40+ credential & PII rules will be populated in Milestone M2.
+
+title = "MoonLeak Default Ruleset"
+
+[allowlist]
+description = "Global default allowlist for test fixtures and example placeholders"
+paths = [
+  '''(?i)tests?/fixtures/.*''',
+  '''(?i).*\.lock$''',
+]
+stopwords = [
+  "example",
+  "placeholder",
+  "changeme",
+  "your_api_key_here",
+]
+
+[[rules]]
+id = "openai-api-key"
+description = "OpenAI API Key"
+regex = '''sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,160}'''
+keywords = ["sk-"]
+entropy = 3.5
+
+[[rules]]
+id = "github-pat"
+description = "GitHub Personal Access Token"
+regex = '''gh[pousr]_[A-Za-z0-9]{36,255}'''
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+entropy = 3.0
+
+[[rules]]
+id = "aws-access-key-id"
+description = "AWS Access Key ID"
+regex = '''(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}'''
+keywords = ["AKIA", "ASIA", "ABIA", "ACCA", "A3T"]
+entropy = 3.0

@@ -1,0 +1,127 @@
+# MoonLeak
+
+**纯 MoonBit 构建的高性能敏感凭证静态扫描与 AI 双向脱敏引擎。**
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.cn/)
+[![Status](https://img.shields.io/badge/status-Active%20Development-brightgreen.svg)](#开发路线图)
+
+---
+
+## 为什么做 MoonLeak？
+
+在 AI 原生研发时代，开发者与 Agent 同时面临两条紧迫的安全防线缺口：
+1. **代码仓库密钥泄露**：API Key（OpenAI / Anthropic / Gemini / AWS / GitHub / Mooncakes Token）、私钥、JWT 与数据库连接串极易随提交泄露。
+2. **向大模型发送日志/代码前的隐私暴露**：直接把报错日志、配置文件粘贴给 LLM 会泄露真实密钥与用户 PII，手动打码又耗时且难以还原。
+
+**MoonLeak** 用同一套**零外部依赖的纯 MoonBit 内核**解决上述两大痛点：
+- **Aho-Corasick 多模式预过滤自动机**：$O(n)$ 关键词预筛选，快速跳过 95%+ 无关文本，避免无效正则开销。
+- **兼容 Gitleaks TOML 规则语法**：原生解析并编译 Gitleaks 风格 TOML 规则、熵值阈值与 Allowlist 白名单，拒绝简陋硬编码。
+- **香农信息熵（Shannon Entropy）与上下文评分**：有效过滤低熵占位符与测试假密钥，显著降低误报率。
+- **AI 双向可逆脱敏引擎（`redact` / `restore`）**：发送给 LLM 前自动替换为语义化占位符（如 `{{MOONLEAK_OPENAI_KEY_1}}`），收到回复后无损还原。
+- **SARIF 2.1.0 与单文件 Native CLI**：支持目录扫描、Git Unified Diff 增量扫描与 GitHub Code Scanning 告警接入。
+- **浏览器端零上传 WASM 本地脱敏 Playground**：编译为 KB 级 WASM，打开网页 3 秒即可在本地完成“发给 AI 前的零上传脱敏”。
+
+---
+
+## 系统架构
+
+```text
+输入源（原始文本 / 本地文件目录 / Git Unified Diff）
+   │
+   ▼
+[Gitleaks TOML 规则 + 内置规则库] ──▶ 规则编译器（RE2 兼容预处理）
+   │
+   ▼
+多层检测流水线（纯 MoonBit 四端核心：Native / Wasm-GC / JS）
+   ├─ 1. Aho-Corasick 多模式关键词预过滤 (src/ac)
+   ├─ 2. RE2 线性时间正则匹配（天然防 ReDoS）
+   ├─ 3. 香农信息熵计算与低熵过滤 (src/entropy)
+   ├─ 4. Allowlist 白名单与误报上下文抑制 (src/scanner)
+   └─ 5. Base64 / URL 嵌套编码二次解码扫描
+   │
+   ├──▶ 多格式报告器 (ANSI / JSON / SARIF 2.1.0) ──▶ Native CLI (cmd/cli)
+   └──▶ AI 双向脱敏库 (redact ↔ restore)        ──▶ 零上传浏览器 WASM Playground (web/)
+```
+
+---
+
+## 目录结构
+
+```text
+moonleak/
+├── moon.mod                # MoonBit 模块清单（最新 DSL 格式）
+├── moon.pkg                # 根包配置
+├── src/
+│   ├── ac/                 # 纯 MoonBit Aho-Corasick 多模式自动机
+│   ├── entropy/            # 香农信息熵与占位符识别器
+│   ├── rules/              # Gitleaks TOML 解析器与 RE2 兼容预处理器
+│   ├── scanner/            # 多阶段扫描内核与 Git Unified Diff 解析器
+│   ├── vault/              # AI 隐私双向脱敏 Vault（redact / restore）
+│   └── reporter/           # 终端高亮、JSON 与 SARIF 2.1.0 报告器
+├── cmd/
+│   ├── cli/                # Native 单文件命令行工具
+│   └── wasm/               # WASM 导出桥接层
+├── web/playground/         # 浏览器零上传本地脱敏 Playground
+├── rules/                  # 内置 Gitleaks 兼容 TOML 规则集
+├── tests/fixtures/         # 单元测试、快照测试与 Gitleaks 对拍样例
+├── bench/                  # 吞吐量（MB/s）与 WASM 体积（KB）基准测试
+└── docs/                   # 项目申报书、架构与设计文档
+```
+
+---
+
+## 快速体验（规划接口）
+
+### 命令行扫描与脱敏
+```bash
+# 扫描代码目录并生成 SARIF 2.1.0 报告（可直接接入 GitHub Security）
+moonleak scan ./src --format sarif --output results.sarif
+
+# 扫描 Git 暂存区新增内容（Pre-commit 门禁）
+git diff --cached | moonleak diff
+
+# 发给 AI 前对日志执行可逆脱敏
+cat error.log | moonleak redact --vault vault.json
+```
+
+### MoonBit 库调用
+```moonbit
+// 将在 v0.1.0 提供：
+// let engine = @moonleak.Engine::default()
+// let (redacted, vault) = engine.redact(raw_prompt)
+// let restored = vault.restore(llm_reply)
+```
+
+---
+
+## 性能基准与对拍计划
+
+> 完整可复现基准测试脚本与 Gitleaks 公开测试集对拍数据将在 M6–M8 里程碑实测并公布于 [`bench/`](bench/)。
+
+| 指标 | MoonLeak（目标） | Gitleaks（对比基线） |
+| :--- | :--- | :--- |
+| 扫描吞吐量（MB/s） | *M8 实测填入* | *M8 实测填入* |
+| 核心 WASM 体积（gzip） | *目标 <= 150 KB* | 不支持 WASM |
+| Gitleaks 公开样例召回率 | *目标 >= 95%* | 基准参考 |
+
+---
+
+## 开发路线图
+
+- [ ] **M1（第 1 周）**：完成纯 MoonBit Aho-Corasick 自动机（`src/ac`）与香农熵引擎（`src/entropy`）
+- [ ] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`）、核心扫描器（`src/scanner`）及 40+ 内置规则
+- [ ] **M3（第 2 周）**：完成 AI 双向脱敏 Vault（`src/vault`）及 ANSI / JSON / SARIF 2.1.0 报告器（`src/reporter`）
+- [ ] **M4（第 2 周）**：完成 Native CLI（`cmd/cli`）、全量单测与演示示例，发布 `v0.1.0` 达成验收标准
+- [ ] **M5（第 3 周）**：实现 Git Unified Diff 增量扫描与 Base64/URL 嵌套解码检测
+- [ ] **M6（第 4 周）**：接入 Gitleaks 公开测试样例自动化对拍，调优召回率与误报率
+- [ ] **M7（第 5 周）**：上线浏览器端零上传本地脱敏 WASM Playground（GitHub Pages）
+- [ ] **M8（第 6 周）**：完成与 Gitleaks 吞吐量 & WASM 体积 Benchmark、补齐 QuickCheck 属性测试并发布 `v1.0.0`
+
+---
+
+## 开源协议
+
+本项目基于 [Apache-2.0](LICENSE) 协议开源。
