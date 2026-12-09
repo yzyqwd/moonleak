@@ -1,0 +1,32 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/ac"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct Automaton {
+  // private fields
+}
+pub fn Automaton::contains_any(Self, String) -> Bool
+pub fn Automaton::find_all(Self, String) -> Array[Match]
+pub fn Automaton::find_matched_ids(Self, String) -> Array[Int32]
+pub fn Automaton::new(Array[String], case_insensitive? : Bool) -> Self
+pub fn Automaton::pattern_count(Self) -> Int32
+pub fn Automaton::state_count(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Match {
+  pattern_id : Int32
+  start : Int32
+  end : Int32
+}
+
+// Type aliases
+
+// Traits

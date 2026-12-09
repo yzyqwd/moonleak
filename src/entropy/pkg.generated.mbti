@@ -1,0 +1,33 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/entropy"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn detect_charset(String) -> CharsetKind
+
+pub fn is_likely_placeholder(String) -> Bool
+
+pub fn meets_threshold(String, Double) -> Bool
+
+pub fn normalized_entropy(String) -> Double
+
+pub fn shannon_entropy(String) -> Double
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CharsetKind {
+  Hex
+  Base64
+  Base64Url
+  Alphanumeric
+  Generic
+}
+
+// Type aliases
+
+// Traits
