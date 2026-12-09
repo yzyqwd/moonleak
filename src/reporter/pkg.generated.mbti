@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/reporter"
+
+import {
+  "moonbitlang/core/debug",
+  "yzyqwd/moonleak/src/rules",
+  "yzyqwd/moonleak/src/scanner",
+}
+
+// Values
+pub fn format_json(Array[@scanner.Finding], redact_secret? : Bool) -> String
+
+pub fn format_report(Array[@scanner.Finding], ReportFormat, color? : Bool, redact_secret? : Bool, ruleset? : @rules.CompiledRuleset?) -> String
+
+pub fn format_sarif(Array[@scanner.Finding], ruleset? : @rules.CompiledRuleset?) -> String
+
+pub fn format_text(Array[@scanner.Finding], color? : Bool) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum ReportFormat {
+  Text
+  Json
+  Sarif
+}
+
+// Type aliases
+
+// Traits

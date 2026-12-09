@@ -1,12 +1,32 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "yzyqwd/moonleak"
 
+import {
+  "yzyqwd/moonleak/src/reporter",
+  "yzyqwd/moonleak/src/rules",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/vault",
+}
+
 // Values
 pub fn version() -> String
 
 // Errors
 
 // Types and methods
+pub struct Engine {
+  // private fields
+}
+pub fn Engine::default(include_pii? : Bool, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError
+pub fn Engine::from_ruleset(@rules.CompiledRuleset, options? : @scanner.ScanOptions) -> Self
+pub fn Engine::from_toml(String, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError
+pub fn Engine::redact(Self, String, file? : String, strategy? : @vault.RedactStrategy) -> (String, @vault.Vault)
+pub fn Engine::redact_with_vault(Self, String, @vault.Vault, file? : String) -> String
+pub fn Engine::report(Self, Array[@scanner.Finding], format? : @reporter.ReportFormat, color? : Bool, redact_secret? : Bool) -> String
+pub fn Engine::rule_count(Self) -> Int32
+pub fn Engine::ruleset(Self) -> @rules.CompiledRuleset
+pub fn Engine::scan(Self, String, file? : String) -> Array[@scanner.Finding]
+pub fn Engine::scan_diff(Self, String) -> Array[@scanner.Finding]
 
 // Type aliases
 

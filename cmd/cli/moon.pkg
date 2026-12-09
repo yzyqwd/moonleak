@@ -1,0 +1,10 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+  "yzyqwd/moonleak",
+  "yzyqwd/moonleak/src/reporter",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/vault",
+}
+
+pkgtype(kind: "executable")

@@ -1,0 +1,579 @@
+///|
+fn print_usage() -> Unit {
+  let help =
+    #|MoonLeak v0.1.0 — Secret Scanner & Reversible AI Privacy Redaction Engine
+    #|
+    #|Usage:
+    #|  moonleak scan <path> [options]      Scan a file or directory recursively
+    #|  moonleak diff <diff-file> [options] Scan a Git Unified Diff (added lines only)
+    #|  moonleak redact <file> [options]    Redact secrets/PII with optional vault export
+    #|  moonleak restore <file> --vault <vault.json> [--output <file>]
+    #|                                      Restore placeholders using a saved vault
+    #|  moonleak rules [options]            List active detection rules
+    #|  moonleak demo                       Run built-in scan & reversible redaction demo
+    #|  moonleak version                    Show version
+    #|
+    #|Options:
+    #|  --format <text|json|sarif>          Report output format (default: text)
+    #|  --output <path>                     Write output to file instead of stdout
+    #|  --rules <path.toml>                 Load custom Gitleaks-compatible TOML rules
+    #|  --vault <path.json>                 Save or load reversible Vault mappings
+    #|  --strategy <placeholder|mask|partial>
+    #|                                      Redaction strategy (default: placeholder)
+    #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
+    #|  --no-color                          Disable ANSI colors in text output
+    #|  --fail-on-leak                      Exit with code 1 when findings are detected
+    #|
+  println(help)
+}
+
+///|
+fn parse_format(s : String) -> @reporter.ReportFormat? {
+  match s {
+    "text" | "TEXT" => Some(Text)
+    "json" | "JSON" => Some(Json)
+    "sarif" | "SARIF" => Some(Sarif)
+    _ => None
+  }
+}
+
+///|
+fn parse_strategy(s : String) -> @vault.RedactStrategy? {
+  match s {
+    "placeholder" => Some(Placeholder)
+    "mask" => Some(Mask)
+    "partial" => Some(Partial)
+    _ => None
+  }
+}
+
+///|
+fn io_err_msg(err : @fs.IOError) -> String {
+  match err {
+    @fs.IOError(msg) => msg
+  }
+}
+
+///|
+fn load_engine(rules_path : String?, include_pii : Bool) -> @moonleak.Engine? {
+  match rules_path {
+    Some(p) => {
+      let content = @fs.read_file_to_string(p) catch {
+        err => {
+          println("Error reading rules file `" + p + "`: " + io_err_msg(err))
+          return None
+        }
+      }
+      Some(@moonleak.Engine::from_toml(content)) catch {
+        err => {
+          println("Error compiling TOML rules: " + err.message())
+          None
+        }
+      }
+    }
+    None =>
+      Some(@moonleak.Engine::default(include_pii~)) catch {
+        err => {
+          println("Error initializing built-in rules: " + err.message())
+          None
+        }
+      }
+  }
+}
+
+///|
+fn join_path(dir : String, entry : String) -> String {
+  if dir.has_suffix("/") || dir.has_suffix("\\") {
+    dir + entry
+  } else {
+    dir + "/" + entry
+  }
+}
+
+///|
+fn is_default_ignored_dir(name : String) -> Bool {
+  name == ".git" ||
+  name == "_build" ||
+  name == ".mooncakes" ||
+  name == "node_modules" ||
+  name == "target" ||
+  name == ".venv"
+}
+
+///|
+fn is_binary_extension(path : String) -> Bool {
+  path.has_suffix(".wasm") ||
+  path.has_suffix(".exe") ||
+  path.has_suffix(".dll") ||
+  path.has_suffix(".lib") ||
+  path.has_suffix(".obj") ||
+  path.has_suffix(".png") ||
+  path.has_suffix(".jpg") ||
+  path.has_suffix(".jpeg") ||
+  path.has_suffix(".gif") ||
+  path.has_suffix(".pdf") ||
+  path.has_suffix(".zip") ||
+  path.has_suffix(".gz") ||
+  path.has_suffix(".core") ||
+  path.has_suffix(".mi")
+}
+
+///|
+fn load_ignore_patterns(root_dir : String) -> Array[String] {
+  let ignore_file = join_path(root_dir, ".moonleakignore")
+  if !@fs.path_exists(ignore_file) {
+    return []
+  }
+  let text = @fs.read_file_to_string(ignore_file) catch { _ => return [] }
+  let patterns : Array[String] = []
+  let mut start = 0
+  for i = 0; i <= text.length(); i = i + 1 {
+    if i == text.length() || text.code_unit_at(i) == '\n' {
+      let buf = StringBuilder()
+      for k = start; k < i; k = k + 1 {
+        let cu = text.code_unit_at(k)
+        if cu != '\r' {
+          buf.write_char(cu.to_int().unsafe_to_char())
+        }
+      }
+      let trimmed = buf.to_string().trim().to_owned()
+      if trimmed.length() > 0 && !trimmed.has_prefix("#") {
+        patterns.push(trimmed)
+      }
+      start = i + 1
+    }
+  }
+  patterns
+}
+
+///|
+fn matches_ignore(path : String, ignores : Array[String]) -> Bool {
+  for pat in ignores {
+    if path.contains(pat) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn collect_files(
+  target : String,
+  ignores : Array[String],
+  out : Array[String],
+) -> Unit {
+  if matches_ignore(target, ignores) {
+    return
+  }
+  let dir = @fs.is_dir(target) catch { _ => false }
+  if dir {
+    let entries = @fs.read_dir(target) catch { _ => return }
+    for entry in entries {
+      if is_default_ignored_dir(entry) {
+        continue
+      }
+      collect_files(join_path(target, entry), ignores, out)
+    }
+  } else {
+    let file = @fs.is_file(target) catch { _ => false }
+    if file && !is_binary_extension(target) {
+      out.push(target)
+    }
+  }
+}
+
+///|
+fn write_output(output_path : String?, content : String) -> Bool {
+  match output_path {
+    Some(p) =>
+      try {
+        @fs.write_string_to_file(p, content)
+        println("Wrote output to " + p)
+        true
+      } catch {
+        err => {
+          println("Error writing `" + p + "`: " + io_err_msg(err))
+          false
+        }
+      }
+    None => {
+      println(content)
+      true
+    }
+  }
+}
+
+///|
+fn run_demo() -> Unit {
+  let engine = match load_engine(None, true) {
+    Some(e) => e
+    None => return
+  }
+  let demo_openai = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let demo_gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let demo_db = "postgres://ops:S3cr3tP4ssW0rd99@10.24.8.15:5432/prod"
+  let raw_log = "2026-12-09 ERROR worker failed for alice@acme-corp.io\n" +
+    "OPENAI_API_KEY=" +
+    demo_openai +
+    "\n" +
+    "GITHUB_TOKEN=" +
+    demo_gh +
+    "\n" +
+    "DATABASE_URL=" +
+    demo_db +
+    "\n"
+
+  println("=== 1. MoonLeak Secret & PII Scan ===")
+  let findings = engine.scan(raw_log, file="demo/incident.log")
+  println(engine.report(findings, format=Text, color=false))
+
+  println("=== 2. Reversible AI Redaction (Safe to send to LLM) ===")
+  let (redacted, vault) = engine.redact(raw_log, file="demo/incident.log")
+  println(redacted)
+
+  println("=== 3. Lossless Restore Verification ===")
+  let restored = vault.restore(redacted)
+  let ok = restored == raw_log
+  println(
+    "Vault entries: " +
+    vault.len().to_string() +
+    " | Round-trip restore exact match: " +
+    ok.to_string(),
+  )
+}
+
+///|
+fn run_scan_cmd(args : Array[String]) -> Unit {
+  let mut target : String? = None
+  let mut format : @reporter.ReportFormat = Text
+  let mut output_path : String? = None
+  let mut rules_path : String? = None
+  let mut include_pii = false
+  let mut color = true
+  let mut fail_on_leak = false
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--format" && i + 1 < args.length() {
+      match parse_format(args[i + 1]) {
+        Some(f) => format = f
+        None => {
+          println("Unknown format: " + args[i + 1])
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--output" && i + 1 < args.length() {
+      output_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--rules" && i + 1 < args.length() {
+      rules_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--pii" {
+      include_pii = true
+      i = i + 1
+    } else if a == "--no-color" {
+      color = false
+      i = i + 1
+    } else if a == "--fail-on-leak" {
+      fail_on_leak = true
+      i = i + 1
+    } else if !a.has_prefix("-") && target is None {
+      target = Some(a)
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let scan_target = match target {
+    Some(t) => t
+    None => "."
+  }
+  let engine = match load_engine(rules_path, include_pii) {
+    Some(e) => e
+    None => @env.exit(2)
+  }
+  let ignores = load_ignore_patterns(scan_target)
+  let files : Array[String] = []
+  collect_files(scan_target, ignores, files)
+  let all_findings : Array[@scanner.Finding] = []
+  for f in files {
+    let content = @fs.read_file_to_string(f) catch { _ => continue }
+    let found = engine.scan(content, file=f)
+    for item in found {
+      all_findings.push(item)
+    }
+  }
+  let use_color = color && output_path is None
+  let rendered = engine.report(all_findings, format~, color=use_color)
+  if !write_output(output_path, rendered) {
+    @env.exit(2)
+  }
+  if fail_on_leak && all_findings.length() > 0 {
+    @env.exit(1)
+  }
+}
+
+///|
+fn run_diff_cmd(args : Array[String]) -> Unit {
+  let mut diff_path : String? = None
+  let mut format : @reporter.ReportFormat = Text
+  let mut output_path : String? = None
+  let mut rules_path : String? = None
+  let mut include_pii = false
+  let mut fail_on_leak = false
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--format" && i + 1 < args.length() {
+      match parse_format(args[i + 1]) {
+        Some(f) => format = f
+        None => @env.exit(2)
+      }
+      i = i + 2
+    } else if a == "--output" && i + 1 < args.length() {
+      output_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--rules" && i + 1 < args.length() {
+      rules_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--pii" {
+      include_pii = true
+      i = i + 1
+    } else if a == "--fail-on-leak" {
+      fail_on_leak = true
+      i = i + 1
+    } else if !a.has_prefix("-") && diff_path is None {
+      diff_path = Some(a)
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let path = match diff_path {
+    Some(p) => p
+    None => {
+      println("Usage: moonleak diff <diff-file> [--format text|json|sarif]")
+      @env.exit(2)
+    }
+  }
+  let diff_text = @fs.read_file_to_string(path) catch {
+    err => {
+      println("Error reading diff file `" + path + "`: " + io_err_msg(err))
+      @env.exit(2)
+    }
+  }
+  let engine = match load_engine(rules_path, include_pii) {
+    Some(e) => e
+    None => @env.exit(2)
+  }
+  let findings = engine.scan_diff(diff_text)
+  let rendered = engine.report(findings, format~, color=false)
+  if !write_output(output_path, rendered) {
+    @env.exit(2)
+  }
+  if fail_on_leak && findings.length() > 0 {
+    @env.exit(1)
+  }
+}
+
+///|
+fn run_redact_cmd(args : Array[String]) -> Unit {
+  let mut input_path : String? = None
+  let mut output_path : String? = None
+  let mut vault_path : String? = None
+  let mut rules_path : String? = None
+  let mut strategy : @vault.RedactStrategy = Placeholder
+  let mut include_pii = false
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--output" && i + 1 < args.length() {
+      output_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--vault" && i + 1 < args.length() {
+      vault_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--rules" && i + 1 < args.length() {
+      rules_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--strategy" && i + 1 < args.length() {
+      match parse_strategy(args[i + 1]) {
+        Some(s) => strategy = s
+        None => {
+          println("Unknown strategy: " + args[i + 1])
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--pii" {
+      include_pii = true
+      i = i + 1
+    } else if !a.has_prefix("-") && input_path is None {
+      input_path = Some(a)
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let path = match input_path {
+    Some(p) => p
+    None => {
+      println("Usage: moonleak redact <file> [--vault vault.json] [--pii]")
+      @env.exit(2)
+    }
+  }
+  let content = @fs.read_file_to_string(path) catch {
+    err => {
+      println("Error reading `" + path + "`: " + io_err_msg(err))
+      @env.exit(2)
+    }
+  }
+  let engine = match load_engine(rules_path, include_pii) {
+    Some(e) => e
+    None => @env.exit(2)
+  }
+  let (redacted, vault) = engine.redact(content, file=path, strategy~)
+  match vault_path {
+    Some(vp) =>
+      @fs.write_string_to_file(vp, vault.to_json_string()) catch {
+        err => {
+          println("Error writing vault `" + vp + "`: " + io_err_msg(err))
+          @env.exit(2)
+        }
+      }
+    None => ()
+  }
+  if !write_output(output_path, redacted) {
+    @env.exit(2)
+  }
+}
+
+///|
+fn run_restore_cmd(args : Array[String]) -> Unit {
+  let mut input_path : String? = None
+  let mut output_path : String? = None
+  let mut vault_path : String? = None
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--output" && i + 1 < args.length() {
+      output_path = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--vault" && i + 1 < args.length() {
+      vault_path = Some(args[i + 1])
+      i = i + 2
+    } else if !a.has_prefix("-") && input_path is None {
+      input_path = Some(a)
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let in_file = match input_path {
+    Some(p) => p
+    None => {
+      println("Usage: moonleak restore <file> --vault <vault.json>")
+      @env.exit(2)
+    }
+  }
+  let vp = match vault_path {
+    Some(p) => p
+    None => {
+      println("Missing required --vault <vault.json>")
+      @env.exit(2)
+    }
+  }
+  let vault_json = @fs.read_file_to_string(vp) catch {
+    err => {
+      println("Error reading vault `" + vp + "`: " + io_err_msg(err))
+      @env.exit(2)
+    }
+  }
+  let vault = @vault.Vault::from_json_string(vault_json) catch {
+    err => {
+      println(err.message())
+      @env.exit(2)
+    }
+  }
+  let redacted = @fs.read_file_to_string(in_file) catch {
+    err => {
+      println("Error reading `" + in_file + "`: " + io_err_msg(err))
+      @env.exit(2)
+    }
+  }
+  let restored = vault.restore(redacted)
+  if !write_output(output_path, restored) {
+    @env.exit(2)
+  }
+}
+
+///|
+fn run_rules_cmd(args : Array[String]) -> Unit {
+  let mut rules_path : String? = None
+  let mut include_pii = false
+  let mut i = 0
+  while i < args.length() {
+    if args[i] == "--rules" && i + 1 < args.length() {
+      rules_path = Some(args[i + 1])
+      i = i + 2
+    } else if args[i] == "--pii" {
+      include_pii = true
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let engine = match load_engine(rules_path, include_pii) {
+    Some(e) => e
+    None => @env.exit(2)
+  }
+  let rs = engine.ruleset()
+  println(rs.title + " (" + rs.rules.length().to_string() + " active rules):")
+  for r in rs.rules {
+    println(
+      "  - " +
+      r.def.id +
+      " [" +
+      r.def.severity.as_str() +
+      "/" +
+      r.def.category.as_str() +
+      "] " +
+      r.def.description,
+    )
+  }
+}
+
+///|
+fn main {
+  let raw_args = @env.args()
+  // Skip argv[0] (executable path)
+  let args : Array[String] = []
+  for i = 1; i < raw_args.length(); i = i + 1 {
+    args.push(raw_args[i])
+  }
+  if args.length() == 0 {
+    print_usage()
+    return
+  }
+  let cmd = args[0]
+  let rest : Array[String] = []
+  for i = 1; i < args.length(); i = i + 1 {
+    rest.push(args[i])
+  }
+  match cmd {
+    "scan" => run_scan_cmd(rest)
+    "diff" => run_diff_cmd(rest)
+    "redact" => run_redact_cmd(rest)
+    "restore" => run_restore_cmd(rest)
+    "rules" => run_rules_cmd(rest)
+    "demo" => run_demo()
+    "version" | "--version" | "-v" => println("moonleak " + @moonleak.version())
+    "help" | "--help" | "-h" => print_usage()
+    _ => {
+      println("Unknown subcommand: " + cmd)
+      print_usage()
+      @env.exit(2)
+    }
+  }
+}

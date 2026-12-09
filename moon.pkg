@@ -1,1 +1,6 @@
-// Root package entry for moonleak (to be expanded in Milestone 1)
+import {
+  "yzyqwd/moonleak/src/reporter",
+  "yzyqwd/moonleak/src/rules",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/vault",
+}
