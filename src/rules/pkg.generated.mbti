@@ -1,0 +1,118 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/rules"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/regexp",
+}
+
+// Values
+pub fn compile_pattern(String, String) -> @regexp.Regexp raise RuleError
+
+pub fn compile_ruleset(RulesetConfig) -> CompiledRuleset raise RuleError
+
+pub fn compile_toml(String) -> CompiledRuleset raise RuleError
+
+pub fn default_config(include_pii? : Bool) -> RulesetConfig
+
+pub fn default_ruleset(include_pii? : Bool) -> CompiledRuleset raise RuleError
+
+pub fn parse_toml(String) -> RulesetConfig raise RuleError
+
+pub fn preprocess_re2(String) -> (String, String)
+
+// Errors
+#derive(@debug.Debug)
+pub suberror RuleError {
+  TomlParseError(line~ : Int32, message~ : String)
+  InvalidRegex(rule_id~ : String, pattern~ : String, detail~ : String)
+}
+pub fn RuleError::message(Self) -> String
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Allowlist {
+  description : String
+  paths : Array[String]
+  regexes : Array[String]
+  stopwords : Array[String]
+  regex_target : AllowlistTarget
+}
+pub fn Allowlist::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AllowlistTarget {
+  Secret
+  Match
+  Line
+}
+
+pub struct CompiledAllowlist {
+  description : String
+  path_regexes : Array[@regexp.Regexp]
+  content_regexes : Array[@regexp.Regexp]
+  stopwords : Array[String]
+  regex_target : AllowlistTarget
+}
+
+pub struct CompiledRule {
+  def : RuleDef
+  regex : @regexp.Regexp
+  allowlists : Array[CompiledAllowlist]
+}
+
+pub struct CompiledRuleset {
+  title : String
+  rules : Array[CompiledRule]
+  global_allowlists : Array[CompiledAllowlist]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RuleCategory {
+  Cloud
+  Ai
+  Vcs
+  Database
+  Payment
+  Auth
+  PrivateKey
+  Messaging
+  Pii
+  Generic
+}
+pub fn RuleCategory::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RuleDef {
+  id : String
+  description : String
+  regex : String
+  keywords : Array[String]
+  entropy : Double
+  secret_group : Int32
+  severity : Severity
+  category : RuleCategory
+  tags : Array[String]
+  allowlists : Array[Allowlist]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RulesetConfig {
+  title : String
+  global_allowlists : Array[Allowlist]
+  rules : Array[RuleDef]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Severity {
+  Critical
+  High
+  Medium
+  Low
+}
+pub fn Severity::as_str(Self) -> String
+pub fn Severity::sarif_level(Self) -> String
+
+// Type aliases
+
+// Traits
