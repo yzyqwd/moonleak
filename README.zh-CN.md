@@ -73,26 +73,42 @@ moonleak/
 
 ---
 
-## 快速体验（规划接口）
+## 快速上手
 
-### 命令行扫描与脱敏
+### 命令行运行（Native CLI）
+
 ```bash
+# 一键运行内置扫描与 AI 双向脱敏演示
+moon run cmd/cli -- demo
+
 # 扫描代码目录并生成 SARIF 2.1.0 报告（可直接接入 GitHub Security）
-moonleak scan ./src --format sarif --output results.sarif
+moon run cmd/cli -- scan . --format sarif --output results.sarif
 
-# 扫描 Git 暂存区新增内容（Pre-commit 门禁）
-git diff --cached | moonleak diff
+# 扫描 Git 暂存区新增行（零外部依赖解析 Unified Diff）
+git diff --cached > staged.diff
+moon run cmd/cli -- diff staged.diff --fail-on-leak
 
-# 发给 AI 前对日志执行可逆脱敏
-cat error.log | moonleak redact --vault vault.json
+# 发给大模型前脱敏并导出 Vault，拿到回复后无损还原
+moon run cmd/cli -- redact incident.log --pii --vault vault.json --output sanitized.log
+moon run cmd/cli -- restore llm_reply.txt --vault vault.json
+
+# 查看内置规则列表（40 条凭证规则 + 4 条可选 PII 规则）
+moon run cmd/cli -- rules --pii
 ```
 
 ### MoonBit 库调用
+
 ```moonbit
-// 将在 v0.1.0 提供：
-// let engine = @moonleak.Engine::default()
-// let (redacted, vault) = engine.redact(raw_prompt)
-// let restored = vault.restore(llm_reply)
+let engine = @moonleak.Engine::default(include_pii=true)
+
+// 1. 扫描敏感凭证并导出标准 SARIF 2.1.0
+let findings = engine.scan(raw_log, file="incident.log")
+let sarif = engine.report(findings, format=Sarif)
+
+// 2. AI 双向可逆脱敏与无损还原
+let (redacted, vault) = engine.redact(raw_log, file="incident.log")
+// ... 将 redacted 发送给 LLM 获得 llm_reply ...
+let restored = vault.restore(llm_reply)
 ```
 
 ---
@@ -111,12 +127,12 @@ cat error.log | moonleak redact --vault vault.json
 
 ## 开发路线图
 
-- [ ] **M1（第 1 周）**：完成纯 MoonBit Aho-Corasick 自动机（`src/ac`）与香农熵引擎（`src/entropy`）
-- [ ] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`）、核心扫描器（`src/scanner`）及 40+ 内置规则
-- [ ] **M3（第 2 周）**：完成 AI 双向脱敏 Vault（`src/vault`）及 ANSI / JSON / SARIF 2.1.0 报告器（`src/reporter`）
-- [ ] **M4（第 2 周）**：完成 Native CLI（`cmd/cli`）、全量单测与演示示例，发布 `v0.1.0` 达成验收标准
-- [ ] **M5（第 3 周）**：实现 Git Unified Diff 增量扫描与 Base64/URL 嵌套解码检测
-- [ ] **M6（第 4 周）**：接入 Gitleaks 公开测试样例自动化对拍，调优召回率与误报率
+- [x] **M1（第 1 周）**：完成纯 MoonBit Aho-Corasick 自动机（`src/ac`）与香农熵引擎（`src/entropy`）
+- [x] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`）、核心扫描器（`src/scanner`）及 44 条内置规则
+- [x] **M3（第 2 周）**：完成 AI 双向脱敏 Vault（`src/vault`）及 ANSI / JSON / SARIF 2.1.0 报告器（`src/reporter`）
+- [x] **M4（第 2 周）**：完成 Native CLI（`cmd/cli`）、根包 `Engine` 门面、Git Unified Diff 增量扫描与双后端 CI
+- [ ] **M5（第 3 周）**：实现 Base64/URL 嵌套解码检测与 `.moonleak.toml` 项目级覆盖配置
+- [ ] **M6（第 4 周）**：接入 Gitleaks 公开测试样例自动化对拍（200+ 样本），调优召回率与误报率
 - [ ] **M7（第 5 周）**：上线浏览器端零上传本地脱敏 WASM Playground（GitHub Pages）
 - [ ] **M8（第 6 周）**：完成与 Gitleaks 吞吐量 & WASM 体积 Benchmark、补齐 QuickCheck 属性测试并发布 `v1.0.0`
 

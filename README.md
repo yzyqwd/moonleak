@@ -73,26 +73,42 @@ moonleak/
 
 ---
 
-## Quick Start (Planned CLI & Library API)
+## Quick Start
 
-### CLI Usage
+### Run the Native CLI
+
 ```bash
-# Scan a directory and emit SARIF 2.1.0 for GitHub Code Scanning
-moonleak scan ./src --format sarif --output results.sarif
+# Run the built-in scan + reversible AI redaction demo
+moon run cmd/cli -- demo
 
-# Scan staged Git changes before committing
-git diff --cached | moonleak diff
+# Scan a file or directory and emit SARIF 2.1.0 for GitHub Code Scanning
+moon run cmd/cli -- scan . --format sarif --output results.sarif
 
-# Sanitize logs before pasting into an LLM
-cat error.log | moonleak redact --vault vault.json
+# Scan a Git Unified Diff (added lines only)
+git diff --cached > staged.diff
+moon run cmd/cli -- diff staged.diff --fail-on-leak
+
+# Redact logs before sending to an LLM, then restore the reply losslessly
+moon run cmd/cli -- redact incident.log --pii --vault vault.json --output sanitized.log
+moon run cmd/cli -- restore llm_reply.txt --vault vault.json
+
+# List all active detection rules (40 credential rules + 4 optional PII rules)
+moon run cmd/cli -- rules --pii
 ```
 
 ### Library Usage (MoonBit)
+
 ```moonbit
-// Coming in v0.1.0:
-// let engine = @moonleak.Engine::default()
-// let (redacted, vault) = engine.redact(raw_prompt)
-// let restored = vault.restore(llm_reply)
+let engine = @moonleak.Engine::default(include_pii=true)
+
+// 1. Scan text and export OASIS SARIF 2.1.0
+let findings = engine.scan(raw_log, file="incident.log")
+let sarif = engine.report(findings, format=Sarif)
+
+// 2. Reversible AI redaction (safe to paste into an LLM)
+let (redacted, vault) = engine.redact(raw_log, file="incident.log")
+// ... send `redacted` to LLM and receive `llm_reply` ...
+let restored = vault.restore(llm_reply)
 ```
 
 ---
@@ -111,14 +127,14 @@ cat error.log | moonleak redact --vault vault.json
 
 ## Roadmap
 
-- [ ] **M1 (Week 1)**: Pure MoonBit Aho-Corasick automaton (`src/ac`) & Shannon entropy engine (`src/entropy`)
-- [ ] **M2 (Week 1)**: Gitleaks TOML rule compiler (`src/rules`) & core scanning pipeline (`src/scanner`) with 40+ rules
-- [ ] **M3 (Week 2)**: Reversible AI Vault (`src/vault`) & ANSI / JSON / SARIF 2.1.0 reporters (`src/reporter`)
-- [ ] **M4 (Week 2)**: Native CLI (`cmd/cli`), full tests & `v0.1.0` release
-- [ ] **M5 (Week 3)**: Git Unified Diff incremental scanner & Base64/URL nested secret decoding
-- [ ] **M6 (Week 4)**: Automated Gitleaks public test-suite parity verification
+- [x] **M1 (Week 1)**: Pure MoonBit Aho-Corasick automaton (`src/ac`) & Shannon entropy engine (`src/entropy`)
+- [x] **M2 (Week 1)**: Gitleaks TOML rule compiler (`src/rules`) & core scanning pipeline (`src/scanner`) with 44 built-in rules
+- [x] **M3 (Week 2)**: Reversible AI Vault (`src/vault`) & ANSI / JSON / SARIF 2.1.0 reporters (`src/reporter`)
+- [x] **M4 (Week 2)**: Native CLI (`cmd/cli`), root `Engine` facade, Git Unified Diff scanning & dual-target CI
+- [ ] **M5 (Week 3)**: Base64/URL nested secret decoding & `.moonleak.toml` project override rules
+- [ ] **M6 (Week 4)**: Automated Gitleaks public test-suite parity verification (200+ samples)
 - [ ] **M7 (Week 5)**: Zero-upload browser WASM Playground for AI log/code sanitization
-- [ ] **M8 (Week 6)**: Throughput & WASM size benchmarks, QuickCheck property tests & `v1.0.0` release
+- [ ] **M8 (Week 6)**: Throughput (MB/s) & WASM size (KB) benchmarks, QuickCheck property tests & `v1.0.0` release
 
 ---
 

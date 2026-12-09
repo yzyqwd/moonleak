@@ -1,0 +1,4 @@
+# MoonLeak self-ignore rules for synthetic test fixtures & rule definitions
+_test.mbt
+src/rules/builtin.mbt
+cmd/cli/main.mbt
