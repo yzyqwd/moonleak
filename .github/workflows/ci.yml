@@ -22,6 +22,9 @@ jobs:
       - name: Show MoonBit version
         run: moon version --all
 
+      - name: Update mooncakes registry index
+        run: moon update
+
       - name: Check formatting
         run: moon fmt --check
 
@@ -33,3 +36,8 @@ jobs:
 
       - name: Run unit tests (native)
         run: moon test --target native
+
+      - name: Run CLI demo and self-scan
+        run: |
+          moon run cmd/cli -- demo
+          moon run cmd/cli -- scan . --no-color --fail-on-leak
