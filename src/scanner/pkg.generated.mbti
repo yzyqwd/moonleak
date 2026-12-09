@@ -1,0 +1,54 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/scanner"
+
+import {
+  "moonbitlang/core/debug",
+  "yzyqwd/moonleak/src/rules",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Finding {
+  rule_id : String
+  description : String
+  severity : @rules.Severity
+  category : @rules.RuleCategory
+  file : String
+  line : Int32
+  column : Int32
+  end_line : Int32
+  end_column : Int32
+  start_offset : Int32
+  end_offset : Int32
+  secret : String
+  matched : String
+  line_text : String
+  entropy : Double
+  fingerprint : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ScanOptions {
+  check_entropy : Bool
+  filter_placeholders : Bool
+  apply_allowlists : Bool
+  deduplicate_overlaps : Bool
+}
+pub fn ScanOptions::default() -> Self
+
+pub struct Scanner {
+  // private fields
+}
+pub fn Scanner::default(include_pii? : Bool, options? : ScanOptions) -> Self raise @rules.RuleError
+pub fn Scanner::new(@rules.CompiledRuleset, options? : ScanOptions) -> Self
+pub fn Scanner::ruleset(Self) -> @rules.CompiledRuleset
+pub fn Scanner::scan(Self, String, file? : String) -> Array[Finding]
+pub fn Scanner::scan_diff(Self, String) -> Array[Finding]
+
+// Type aliases
+
+// Traits

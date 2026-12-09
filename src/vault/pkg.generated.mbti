@@ -1,0 +1,52 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/vault"
+
+import {
+  "moonbitlang/core/debug",
+  "yzyqwd/moonleak/src/rules",
+  "yzyqwd/moonleak/src/scanner",
+}
+
+// Values
+pub fn partial_mask(String) -> String
+
+// Errors
+#derive(@debug.Debug)
+pub suberror VaultError {
+  InvalidVaultJson(String)
+}
+pub fn VaultError::message(Self) -> String
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum RedactStrategy {
+  Placeholder
+  Mask
+  Partial
+}
+
+pub struct Vault {
+  // private fields
+}
+pub fn Vault::entries(Self) -> Array[VaultEntry]
+pub fn Vault::from_json_string(String) -> Self raise VaultError
+pub fn Vault::is_empty(Self) -> Bool
+pub fn Vault::len(Self) -> Int32
+pub fn Vault::new(strategy? : RedactStrategy) -> Self
+pub fn Vault::redact(Self, String, Array[@scanner.Finding]) -> String
+pub fn Vault::restore(Self, String) -> String
+pub fn Vault::strategy(Self) -> RedactStrategy
+pub fn Vault::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VaultEntry {
+  placeholder : String
+  original : String
+  rule_id : String
+  category : @rules.RuleCategory
+  mut occurrences : Int32
+}
+
+// Type aliases
+
+// Traits
