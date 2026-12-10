@@ -308,9 +308,51 @@ fn extract_line(
 }
 
 ///|
+fn is_surrogate_cu(cu : Int32) -> Bool {
+  cu >= 0xD800 && cu <= 0xDFFF
+}
+
+///|
+fn has_surrogate_in_range(s : String, start : Int32, end : Int32) -> Bool {
+  for i = start; i < end; i = i + 1 {
+    if is_surrogate_cu(s.code_unit_at(i).to_int()) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Return a UTF-16-length-preserving copy of `s[start:end]` with UTF-16 surrogate
+/// code units replaced by U+FFFD (non-word BMP char). Workaround for upstream
+/// `moonbitlang/regexp@0.3.7` panicking inside `is_word_char_at` when `\b`/`\B`
+/// inspects a trailing low surrogate (`get_char(sp - 1).unwrap()`).
+fn sanitize_surrogates_same_len(
+  s : String,
+  start : Int32,
+  end : Int32,
+) -> String {
+  let buf = StringBuilder()
+  for i = start; i < end; i = i + 1 {
+    let cu = s.code_unit_at(i).to_int()
+    if is_surrogate_cu(cu) {
+      buf.write_char('\u{FFFD}')
+    } else {
+      buf.write_char(cu.unsafe_to_char())
+    }
+  }
+  buf.to_string()
+}
+
+///|
 fn regex_matches_any(regexes : Array[@regexp.Regexp], text : String) -> Bool {
+  let target = if has_surrogate_in_range(text, 0, text.length()) {
+    sanitize_surrogates_same_len(text, 0, text.length())
+  } else {
+    text
+  }
   for re in regexes {
-    if re.execute(text[:]).matched() {
+    if re.execute(target[:]).matched() {
       return true
     }
   }
@@ -696,9 +738,23 @@ fn Scanner::scan_rule_in_window(
   win_end : Int32,
   findings : Array[Finding],
 ) -> Unit {
-  let mut cursor = win_start
-  while cursor < win_end {
-    let view = content[cursor:win_end]
+  let safe_win_end = align_end(content, win_end)
+  let safe_win_start = align_start(content, win_start)
+  let use_sanitized = has_surrogate_in_range(
+    content, safe_win_start, safe_win_end,
+  )
+  let exec_buf = if use_sanitized {
+    sanitize_surrogates_same_len(content, safe_win_start, safe_win_end)
+  } else {
+    ""
+  }
+  let mut cursor = safe_win_start
+  while cursor < safe_win_end {
+    let view = if use_sanitized {
+      exec_buf[cursor - safe_win_start:safe_win_end - safe_win_start]
+    } else {
+      content[cursor:safe_win_end]
+    }
     let m = re.execute(view)
     if !m.matched() {
       break
@@ -708,29 +764,55 @@ fn Scanner::scan_rule_in_window(
       Some(sv) => sv
       None => break
     }
-    let mut full_match_str = full_view.to_owned()
-    let match_len = full_match_str.length()
+    let match_len = full_view.length()
     let match_start = cursor + before_len
     let match_end = match_start + match_len
-    // Advance cursor safely even on zero-length matches
-    cursor = if match_len > 0 { match_end } else { match_start + 1 }
+    let mut full_match_str = if use_sanitized {
+      slice_string(content, match_start, match_end)
+    } else {
+      full_view.to_owned()
+    }
+    // Advance cursor safely on scalar boundaries even on zero-length matches over UTF-16 surrogate pairs
+    let prev_cursor = cursor
+    let raw_next = if match_len > 0 { match_end } else { match_start + 1 }
+    let aligned_next = align_end(content, raw_next)
+    cursor = if aligned_next > prev_cursor {
+      aligned_next
+    } else {
+      align_end(content, prev_cursor + 1)
+    }
     if match_len == 0 {
       continue
     }
-    // Extract secret slice with exact capture-group offset
+    // Extract secret slice with exact capture-group offset.
+    // Match Gitleaks semantics: when `secretGroup` is omitted (0) on non-PEM rules,
+    // default to capture group 1 if present and non-empty.
     let mut secret_str = full_match_str
     let mut sec_start = match_start
     let mut sec_end = match_end
-    if rule.def.secret_group > 0 {
-      match m.get(rule.def.secret_group) {
+    let extract_group = if rule.def.secret_group > 0 {
+      rule.def.secret_group
+    } else if rule.def.span_mode == PemBlock {
+      0
+    } else {
+      1
+    }
+    if extract_group > 0 {
+      match m.get(extract_group) {
         Some(gsv) => {
-          let gstr = gsv.to_owned()
-          if gstr.length() > 0 {
-            secret_str = gstr
+          let glen = gsv.length()
+          if glen > 0 {
             let rel = gsv.start_offset() - full_view.start_offset()
-            if rel >= 0 && rel + gsv.length() <= match_len {
+            if rel >= 0 && rel + glen <= match_len {
               sec_start = match_start + rel
-              sec_end = sec_start + gsv.length()
+              sec_end = sec_start + glen
+              secret_str = if use_sanitized {
+                slice_string(content, sec_start, sec_end)
+              } else {
+                gsv.to_owned()
+              }
+            } else {
+              secret_str = gsv.to_owned()
             }
           }
         }
@@ -743,11 +825,11 @@ fn Scanner::scan_rule_in_window(
         content, sec_start, sec_end, secret_str,
       )
       if extended_end > sec_end {
-        sec_end = extended_end
+        sec_end = align_end(content, extended_end)
         secret_str = slice_string(content, sec_start, sec_end)
         full_match_str = secret_str
-        if extended_end > cursor {
-          cursor = extended_end
+        if sec_end > cursor {
+          cursor = sec_end
         }
       }
     }

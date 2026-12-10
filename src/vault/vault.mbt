@@ -172,6 +172,117 @@ pub fn partial_mask(secret : String) -> String {
 }
 
 ///|
+fn is_inline_ws_cu(cu : Int32) -> Bool {
+  cu == 32 || cu == 9
+}
+
+///|
+fn ascii_upper_cu(cu : Int32) -> Int32 {
+  if cu >= 97 && cu <= 122 {
+    cu - 32
+  } else {
+    cu
+  }
+}
+
+///|
+fn is_placeholder_body_cu(cu : Int32) -> Bool {
+  (cu >= 65 && cu <= 90) ||
+  (cu >= 97 && cu <= 122) ||
+  (cu >= 48 && cu <= 57) ||
+  cu == 95 ||
+  cu == 45
+}
+
+///|
+let placeholder_head : String = "MOONLEAK_"
+
+///|
+/// Result of inspecting a potential `{{MOONLEAK_...}}` token starting at a `{`.
+/// Shared between `Vault::restore` and `StreamRestorer` to guarantee exact
+/// chunk-boundary equivalence under optional inner whitespace & case drift.
+priv enum PlaceholderMatch {
+  Complete(Int32, String)
+  PartialPrefix
+  Invalid
+}
+
+///|
+fn classify_placeholder_at(s : String, start : Int32) -> PlaceholderMatch {
+  let n = s.length()
+  if start >= n || s.code_unit_at(start) != '{' {
+    return Invalid
+  }
+  if start + 1 >= n {
+    return PartialPrefix
+  }
+  if s.code_unit_at(start + 1) != '{' {
+    return Invalid
+  }
+  let mut p = start + 2
+  let mut lead_ws = 0
+  while p < n && is_inline_ws_cu(s.code_unit_at(p).to_int()) && lead_ws < 16 {
+    p = p + 1
+    lead_ws = lead_ws + 1
+  }
+  if p >= n {
+    return PartialPrefix
+  }
+  for k = 0; k < 9; k = k + 1 {
+    if p >= n {
+      return PartialPrefix
+    }
+    if ascii_upper_cu(s.code_unit_at(p).to_int()) !=
+      placeholder_head.code_unit_at(k).to_int() {
+      return Invalid
+    }
+    p = p + 1
+  }
+  let body_start = p
+  while p < n &&
+        is_placeholder_body_cu(s.code_unit_at(p).to_int()) &&
+        p - body_start <= 128 {
+    p = p + 1
+  }
+  if p - body_start > 128 {
+    return Invalid
+  }
+  if p >= n {
+    return PartialPrefix
+  }
+  if p == body_start {
+    return Invalid
+  }
+  let body_end = p
+  let mut trail_ws = 0
+  while p < n && is_inline_ws_cu(s.code_unit_at(p).to_int()) && trail_ws < 16 {
+    p = p + 1
+    trail_ws = trail_ws + 1
+  }
+  if p >= n {
+    return PartialPrefix
+  }
+  if s.code_unit_at(p) != '}' {
+    return Invalid
+  }
+  if p + 1 >= n {
+    return PartialPrefix
+  }
+  if s.code_unit_at(p + 1) != '}' {
+    return Invalid
+  }
+  let canonical = StringBuilder()
+  canonical.write_string("{{MOONLEAK_")
+  for k = body_start; k < body_end; k = k + 1 {
+    canonical.write_char(
+      ascii_upper_cu(s.code_unit_at(k).to_int()).unsafe_to_char(),
+    )
+  }
+  canonical.write_string("}}")
+  Complete(p + 2, canonical.to_string())
+}
+
+///|
 /// Scan `text` for any pre-existing `{{MOONLEAK_...}}` token spans so newly
 /// allocated placeholders never collide with literal text and repeated `redact`
 /// calls remain idempotent.
@@ -182,28 +293,17 @@ fn collect_existing_tokens(
   let spans : Array[(Int32, Int32)] = []
   let n = text.length()
   let mut i = 0
-  while i + 13 < n {
-    if text.code_unit_at(i) == '{' &&
-      text.code_unit_at(i + 1) == '{' &&
-      text[i:i + 11] == "{{MOONLEAK_" {
-      let mut end_idx = -1
-      let mut j = i + 11
-      while j + 1 < n {
-        if text.code_unit_at(j) == '}' && text.code_unit_at(j + 1) == '}' {
-          end_idx = j + 2
-          break
+  while i < n {
+    if text.code_unit_at(i) == '{' {
+      match classify_placeholder_at(text, i) {
+        Complete(end_idx, canonical) => {
+          tokens.set(text[i:end_idx].to_owned(), true)
+          tokens.set(canonical, true)
+          spans.push((i, end_idx))
+          i = end_idx
+          continue
         }
-        if text.code_unit_at(j) == '\n' || j - i > 128 {
-          break
-        }
-        j = j + 1
-      }
-      if end_idx > 0 {
-        let tok = text[i:end_idx].to_owned()
-        tokens.set(tok, true)
-        spans.push((i, end_idx))
-        i = end_idx
-        continue
+        PartialPrefix | Invalid => ()
       }
     }
     i = i + 1
@@ -331,6 +431,8 @@ pub fn Vault::redact(
 
 ///|
 /// Restore all `{{MOONLEAK_...}}` placeholders in `text` back to their original values.
+/// Tolerates benign LLM formatting drift (inner spaces/tabs and ASCII case changes such as
+/// `{{ moonleak_key_1 }}`), while staying strictly Fail-Open for unknown or corrupted IDs.
 /// Single-pass scanner ensures replacement values containing braces are never re-expanded
 /// and UTF-16 surrogate pairs (e.g. Emoji) are preserved losslessly.
 pub fn Vault::restore(self : Vault, text : String) -> String {
@@ -342,37 +444,25 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
   let mut i = 0
   let mut seg_start = 0
   while i < n {
-    // Look for "{{MOONLEAK_"
-    if i + 11 < n &&
-      text.code_unit_at(i) == '{' &&
-      text.code_unit_at(i + 1) == '{' &&
-      text[i:i + 11] == "{{MOONLEAK_" {
-      let mut end_idx = -1
-      let mut j = i + 11
-      while j + 1 < n {
-        if text.code_unit_at(j) == '}' && text.code_unit_at(j + 1) == '}' {
-          end_idx = j + 2
-          break
-        }
-        if text.code_unit_at(j) == '\n' || j - i > 128 {
-          break
-        }
-        j = j + 1
-      }
-      if end_idx > 0 {
-        let token = slice_str(text, i, end_idx)
-        match self.placeholder_to_secret.get(token) {
-          Some(original) => {
-            if i > seg_start {
-              buf.write_view(text[seg_start:i])
+    if text.code_unit_at(i) == '{' {
+      match classify_placeholder_at(text, i) {
+        Complete(end_idx, canonical) =>
+          match self.placeholder_to_secret.get(canonical) {
+            Some(original) => {
+              if i > seg_start {
+                buf.write_view(text[seg_start:i])
+              }
+              buf.write_string(original)
+              i = end_idx
+              seg_start = end_idx
+              continue
             }
-            buf.write_string(original)
-            i = end_idx
-            seg_start = end_idx
-            continue
+            None => {
+              i = end_idx
+              continue
+            }
           }
-          None => ()
-        }
+        PartialPrefix | Invalid => ()
       }
     }
     i = i + 1
@@ -384,6 +474,65 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
     buf.write_view(text[seg_start:n])
   }
   buf.to_string()
+}
+
+///|
+/// Detect any remaining `MOONLEAK_...` placeholder-like tokens after restoration
+/// (e.g. unknown IDs, corrupted suffixes like `_l`, or stripped braces) so CLI callers
+/// can warn users via stderr without silently guessing secret mappings.
+pub fn find_unrestored_placeholders(text : String) -> Array[String] {
+  let found : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    if text.code_unit_at(i) == '{' {
+      match classify_placeholder_at(text, i) {
+        Complete(end_idx, _) => {
+          let raw = text[i:end_idx].to_owned()
+          if !seen.contains(raw) {
+            seen.set(raw, true)
+            found.push(raw)
+          }
+          i = end_idx
+          continue
+        }
+        PartialPrefix | Invalid => ()
+      }
+    }
+    // Also detect bare `MOONLEAK_<BODY>` tokens (e.g. when an LLM stripped `{{` / `}}`)
+    if i + 9 < n &&
+      ascii_upper_cu(text.code_unit_at(i).to_int()) == 77 &&
+      (i == 0 || !is_placeholder_body_cu(text.code_unit_at(i - 1).to_int())) {
+      let mut head_ok = true
+      for k = 0; k < 9; k = k + 1 {
+        if ascii_upper_cu(text.code_unit_at(i + k).to_int()) !=
+          placeholder_head.code_unit_at(k).to_int() {
+          head_ok = false
+          break
+        }
+      }
+      if head_ok {
+        let mut p = i + 9
+        while p < n &&
+              is_placeholder_body_cu(text.code_unit_at(p).to_int()) &&
+              p - i < 140 {
+          p = p + 1
+        }
+        if p > i + 9 {
+          let raw = text[i:p].to_owned()
+          if !seen.contains(raw) {
+            seen.set(raw, true)
+            found.push(raw)
+          }
+          i = p
+          continue
+        }
+      }
+    }
+    i = i + 1
+  }
+  found
 }
 
 ///|

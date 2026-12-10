@@ -1,15 +1,13 @@
 import {
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/x/crypto",
   "moonbitlang/x/fs",
   "yzyqwd/moonleak",
   "yzyqwd/moonleak/src/reporter",
   "yzyqwd/moonleak/src/scanner",
   "yzyqwd/moonleak/src/vault",
-}
-
-#cfg(target="native")
-import {
-  "moonbitlang/core/encoding/utf8",
 }
 
 pkgtype(kind: "executable")

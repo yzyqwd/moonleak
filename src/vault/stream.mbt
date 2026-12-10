@@ -37,31 +37,6 @@ pub fn StreamRestorer::restored_count(self : StreamRestorer) -> Int32 {
 }
 
 ///|
-let token_prefix : String = "{{MOONLEAK_"
-
-///|
-fn is_prefix_of_token_head(s : String, start : Int32, len : Int32) -> Bool {
-  if len <= 0 || len > 11 {
-    return false
-  }
-  for k = 0; k < len; k = k + 1 {
-    if s.code_unit_at(start + k) != token_prefix.code_unit_at(k) {
-      return false
-    }
-  }
-  true
-}
-
-///|
-fn is_valid_token_body_cu(cu : Int32) -> Bool {
-  (cu >= 65 && cu <= 90) ||
-  (cu >= 97 && cu <= 122) ||
-  (cu >= 48 && cu <= 57) ||
-  cu == 95 ||
-  cu == 45
-}
-
-///|
 /// Merge any carried UTF-16 high surrogate with `chunk` and hold back a trailing
 /// lone high surrogate so surrogate pairs (e.g. Emoji) are never split.
 fn StreamRestorer::normalize_surrogates(
@@ -144,80 +119,32 @@ pub fn StreamRestorer::push(self : StreamRestorer, chunk : String) -> String {
       i = i + 1
       continue
     }
-    let rem = n - i
-    if rem < 11 {
-      if is_prefix_of_token_head(work, i, rem) {
+    match classify_placeholder_at(work, i) {
+      Complete(end_idx, canonical) => {
+        if i > seg_start {
+          out.write_view(work[seg_start:i])
+        }
+        match self.vault.placeholder_to_secret.get(canonical) {
+          Some(original) => {
+            out.write_string(original)
+            self.restored = self.restored + 1
+          }
+          None => out.write_view(work[i:end_idx])
+        }
+        i = end_idx
+        seg_start = end_idx
+      }
+      PartialPrefix => {
         if i > seg_start {
           out.write_view(work[seg_start:i])
         }
         self.pending = work[i:n].to_owned()
         return out.to_string()
       }
-      i = i + 1
-      continue
+      Invalid =>
+        // Not a valid placeholder token; advance past '{' so any inner '{{MOONLEAK_' can still match
+        i = i + 1
     }
-    if !is_prefix_of_token_head(work, i, 11) {
-      i = i + 1
-      continue
-    }
-    // Found full `{{MOONLEAK_` prefix — scan for closing `}}`
-    let mut j = i + 11
-    let mut found_end = -1
-    let mut aborted = false
-    while j < n {
-      let cu = work.code_unit_at(j).to_int()
-      if cu == 125 {
-        // '}'
-        if j + 1 < n {
-          if work.code_unit_at(j + 1).to_int() == 125 {
-            found_end = j + 2
-            break
-          } else {
-            aborted = true
-            break
-          }
-        } else {
-          // Trailing single '}' at end of chunk — wait for next chunk
-          if i > seg_start {
-            out.write_view(work[seg_start:i])
-          }
-          self.pending = work[i:n].to_owned()
-          return out.to_string()
-        }
-      }
-      if !is_valid_token_body_cu(cu) || j - i > 128 {
-        aborted = true
-        break
-      }
-      j = j + 1
-    }
-    if found_end > 0 {
-      if i > seg_start {
-        out.write_view(work[seg_start:i])
-      }
-      let tok = work[i:found_end].to_owned()
-      match self.vault.placeholder_to_secret.get(tok) {
-        Some(original) => {
-          out.write_string(original)
-          self.restored = self.restored + 1
-        }
-        None => out.write_view(work[i:found_end])
-      }
-      i = found_end
-      seg_start = found_end
-      continue
-    }
-    if aborted {
-      // Not a valid placeholder token; advance past '{' so any inner '{{MOONLEAK_' can still match
-      i = i + 1
-      continue
-    }
-    // Reached end of chunk inside a potentially valid `{{MOONLEAK_...` token
-    if i > seg_start {
-      out.write_view(work[seg_start:i])
-    }
-    self.pending = work[i:n].to_owned()
-    return out.to_string()
   }
   if seg_start == 0 {
     work

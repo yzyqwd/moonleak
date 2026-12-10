@@ -437,3 +437,70 @@ test "stream: push_bytes splits 4-byte UTF-8 Emoji across 3+1 byte boundary loss
   assert_eq(p1, "")
   assert_eq(p2 + p3, "🚀!")
 }
+
+// ==================== Tolerant Placeholder Restore & Drift Tests ====================
+
+///|
+test "restore: tolerates inner whitespace and ASCII lowercase drift in Vault and Stream" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let k2 = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let vault = @vault.Vault::new()
+  let _ = vault.redact(
+    "a=" + k1 + " b=" + k2,
+    scanner.scan("a=" + k1 + " b=" + k2),
+  )
+
+  let drifted = "A={{ MOONLEAK_OPENAI_API_KEY_1 }} B={{moonleak_github_pat_1}} C={{\t  MoonLeak_OpenAI_Api_Key_1  }}"
+  let expected = "A=" + k1 + " B=" + k2 + " C=" + k1
+  assert_eq(vault.restore(drifted), expected)
+  assert_eq(stream_restore_fixed_str_chunks(vault, drifted, 1), expected)
+  assert_eq(stream_restore_fixed_str_chunks(vault, drifted, 3), expected)
+  assert_eq(stream_restore_fixed_byte_chunks(vault, drifted, 2), expected)
+}
+
+///|
+test "restore: stays Fail-Open on corrupted suffix (_l vs _1) and detects unrestored tokens" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "AKIA" + "4X9K2M7Q8V3N6P5R"
+  let vault = @vault.Vault::new()
+  let _ = vault.redact("K=" + k1, scanner.scan("K=" + k1))
+
+  let corrupted = "ok={{ MOONLEAK_AWS_ACCESS_KEY_ID_1 }}, bad1={{MOONLEAK_AWS_ACCESS_KEY_ID_l}}, bad2=moonleak_aws_access_key_id_1"
+  let restored = vault.restore(corrupted)
+  assert_eq(
+    restored,
+    "ok=" +
+    k1 +
+    ", bad1={{MOONLEAK_AWS_ACCESS_KEY_ID_l}}, bad2=moonleak_aws_access_key_id_1",
+  )
+  assert_eq(stream_restore_fixed_str_chunks(vault, corrupted, 2), restored)
+
+  let leftovers = @vault.find_unrestored_placeholders(restored)
+  assert_eq(leftovers.length(), 2)
+  assert_eq(leftovers[0], "{{MOONLEAK_AWS_ACCESS_KEY_ID_l}}")
+  assert_eq(leftovers[1], "moonleak_aws_access_key_id_1")
+}
+
+///|
+test "restore: rejects multiline whitespace inside placeholder (never crosses newline)" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "AKIA" + "4X9K2M7Q8V3N6P5R"
+  let vault = @vault.Vault::new()
+  let _ = vault.redact("K=" + k1, scanner.scan("K=" + k1))
+
+  let multiline = "{{\nMOONLEAK_AWS_ACCESS_KEY_ID_1}} and {{MOONLEAK_AWS_ACCESS_KEY_ID_1\n}}"
+  assert_eq(vault.restore(multiline), multiline)
+  assert_eq(stream_restore_fixed_str_chunks(vault, multiline, 1), multiline)
+}
+
+///|
+test "redact: reserves pre-existing drifted lowercase/spaced placeholders against collision" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "AKIA" + "4X9K2M7Q8V3N6P5R"
+  let raw = "literal={{ moonleak_aws_access_key_id_1 }} real=" + k1
+  let vault = @vault.Vault::new()
+  let redacted = vault.redact(raw, scanner.scan(raw))
+  assert_true(redacted.contains("{{MOONLEAK_AWS_ACCESS_KEY_ID_2}}"))
+  assert_eq(vault.restore(redacted), raw)
+}

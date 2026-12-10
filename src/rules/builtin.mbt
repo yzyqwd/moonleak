@@ -332,9 +332,9 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
     ),
     mk_rule(
       "square-access-token",
-      "Square Production Access Token",
-      "sq0atp-[A-Za-z0-9_-]{22,48}",
-      ["sq0atp-"],
+      "Square Production Access Token / OAuth Secret",
+      "sq0(?:atp|csp)-[A-Za-z0-9_-]{22,48}",
+      ["sq0atp-", "sq0csp-"],
       3.2,
       0,
       High,
@@ -356,8 +356,8 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
     mk_rule(
       "slack-token",
       "Slack Bot / User / App Token",
-      "xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{20,36}",
-      ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"],
+      "(?:xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{20,36}|xapp-1-[A-Z0-9]{8,14}-[0-9]{10,14}-[a-fA-F0-9]{32,64})",
+      ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-"],
       3.2,
       0,
       High,
@@ -389,7 +389,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
     mk_rule(
       "telegram-bot-token",
       "Telegram Bot API Token",
-      "(?i)telegram[_-]?(?:bot[_-]?)?token\\s*[:=]\\s*[\"']?([0-9]{8,11}:[A-Za-z0-9_-]{30,40})[\"']?",
+      "(?i)telegram[_-]?(?:bot[_-]?)?token[\"']?\\s*[:=]\\s*[\"']?([0-9]{8,11}:[A-Za-z0-9_-]{30,40})[\"']?",
       ["telegram"],
       3.4,
       1,

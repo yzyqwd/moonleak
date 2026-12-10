@@ -175,6 +175,22 @@ pub fn is_likely_placeholder(s : String) -> Bool {
     return true
   }
   let lower = to_ascii_lower(s)
+  // Suppress template / environment variable references (e.g. `${DB_PASSWORD}`, `{{TOKEN}}`, `<secret>`)
+  if (s.has_prefix("${") && s.has_suffix("}")) ||
+    (s.has_prefix("{{") && s.has_suffix("}}")) ||
+    (s.has_prefix("<") && s.has_suffix(">")) {
+    return true
+  }
+  // Exact-match trivial literal placeholder words without suppressing real passwords that happen to contain them
+  if lower == "password" ||
+    lower == "passwd" ||
+    lower == "passphrase" ||
+    lower == "secret" ||
+    lower == "token" ||
+    lower == "apikey" ||
+    lower == "api_key" {
+    return true
+  }
   for tok in placeholder_tokens {
     if lower.contains(tok) {
       return true

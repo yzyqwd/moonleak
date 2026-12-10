@@ -287,9 +287,9 @@ tags = ["payment", "stripe"]
 
 [[rules]]
 id = "square-access-token"
-description = "Square Production Access Token"
-regex = '''sq0atp-[A-Za-z0-9_-]{22,48}'''
-keywords = ["sq0atp-"]
+description = "Square Production Access Token / OAuth Secret"
+regex = '''sq0(?:atp|csp)-[A-Za-z0-9_-]{22,48}'''
+keywords = ["sq0atp-", "sq0csp-"]
 entropy = 3.2
 severity = "high"
 category = "payment"
@@ -310,8 +310,8 @@ tags = ["commerce", "shopify"]
 [[rules]]
 id = "slack-token"
 description = "Slack Bot / User / App Token"
-regex = '''xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{20,36}'''
-keywords = ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"]
+regex = '''(?:xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{20,36}|xapp-1-[A-Z0-9]{8,14}-[0-9]{10,14}-[a-fA-F0-9]{32,64})'''
+keywords = ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-"]
 entropy = 3.2
 severity = "high"
 category = "messaging"
@@ -340,7 +340,7 @@ tags = ["messaging", "sendgrid"]
 [[rules]]
 id = "telegram-bot-token"
 description = "Telegram Bot API Token"
-regex = '''(?i)telegram[_-]?(?:bot[_-]?)?token\s*[:=]\s*["']?([0-9]{8,11}:[A-Za-z0-9_-]{30,40})["']?'''
+regex = '''(?i)telegram[_-]?(?:bot[_-]?)?token["']?\s*[:=]\s*["']?([0-9]{8,11}:[A-Za-z0-9_-]{30,40})["']?'''
 keywords = ["telegram"]
 entropy = 3.4
 secretGroup = 1

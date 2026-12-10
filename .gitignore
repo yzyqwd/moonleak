@@ -15,6 +15,14 @@ bench/results/
 *.sarif
 *.tmp
 
+# Sensitive reversible Vault snapshots (never commit)
+*vault*.json
+.moonleak-vault*
+
+# Python cache
+__pycache__/
+*.pyc
+
 # OS & Editor files
 .DS_Store
 Thumbs.db

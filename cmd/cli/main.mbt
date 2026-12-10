@@ -7,7 +7,7 @@ fn print_usage() -> Unit {
     #|  moonleak scan <path> [options]      Scan a file or directory recursively
     #|  moonleak diff [diff-file|-] [opts]  Scan a Git Unified Diff (file or stdin)
     #|  moonleak redact [file|-] [options]  Redact secrets/PII (file or stdin)
-    #|  moonleak restore [file|-] --vault <vault.json> [--output <file>]
+    #|  moonleak restore [file|-] --vault <vault.json> [options]
     #|                                      Restore placeholders (file or stdin)
     #|  moonleak rules [options]            List active detection rules
     #|  moonleak demo                       Run built-in scan & reversible redaction demo
@@ -17,7 +17,10 @@ fn print_usage() -> Unit {
     #|  --format <text|json|sarif>          Report output format (default: text)
     #|  --output <path>                     Write output to file instead of stdout
     #|  --rules <path.toml>                 Load custom Gitleaks-compatible TOML rules
-    #|  --vault <path.json>                 Save or load reversible Vault mappings
+    #|  --vault <path.json>                 Save or load reversible Vault mappings (0600)
+    #|  --vault-key-env <VAR>               Env var with passphrase to encrypt/decrypt Vault
+    #|                                      (default: auto-uses MOONLEAK_VAULT_KEY if set)
+    #|  --delete-vault                      Delete the Vault file after successful restore
     #|  --strategy <placeholder|mask|partial>
     #|                                      Redaction strategy (default: placeholder)
     #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
@@ -428,10 +431,34 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
 }
 
 ///|
+fn resolve_vault_passphrase(
+  explicit_env : String?,
+) -> Result[(String, String)?, String] {
+  match explicit_env {
+    Some(var_name) =>
+      match @env.get_env_var(var_name) {
+        Some(v) if v.length() > 0 => Ok(Some((var_name, v)))
+        _ =>
+          Err(
+            "Environment variable `" +
+            var_name +
+            "` specified by --vault-key-env is unset or empty",
+          )
+      }
+    None =>
+      match @env.get_env_var("MOONLEAK_VAULT_KEY") {
+        Some(v) if v.length() > 0 => Ok(Some(("MOONLEAK_VAULT_KEY", v)))
+        _ => Ok(None)
+      }
+  }
+}
+
+///|
 fn run_redact_cmd(args : Array[String]) -> Unit {
   let mut input_path : String? = None
   let mut output_path : String? = None
   let mut vault_path : String? = None
+  let mut vault_key_env : String? = None
   let mut rules_path : String? = None
   let mut strategy : @vault.RedactStrategy = Placeholder
   let mut include_pii = false
@@ -446,6 +473,9 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     } else if a == "--vault" && i + 1 < args.length() {
       vault_path = Some(args[i + 1])
       i = i + 2
+    } else if a == "--vault-key-env" && i + 1 < args.length() {
+      vault_key_env = Some(args[i + 1])
+      i = i + 2
     } else if a == "--rules" && i + 1 < args.length() {
       rules_path = Some(args[i + 1])
       i = i + 2
@@ -453,7 +483,7 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
       match parse_strategy(args[i + 1]) {
         Some(s) => strategy = s
         None => {
-          println("Unknown strategy: " + args[i + 1])
+          write_stderr_line("Unknown strategy: " + args[i + 1])
           @env.exit(2)
         }
       }
@@ -489,13 +519,50 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
   }
   let (redacted, vault) = engine.redact(content, file=label, strategy~)
   match vault_path {
-    Some(vp) =>
-      @fs.write_string_to_file(vp, vault.to_json_string()) catch {
-        err => {
-          println("Error writing vault `" + vp + "`: " + io_err_msg(err))
+    Some(vp) => {
+      let plain_json = vault.to_json_string()
+      let key_res = resolve_vault_passphrase(vault_key_env)
+      let (payload, encrypted_by) = match key_res {
+        Err(msg) => {
+          write_stderr_line("Error: " + msg)
+          @env.exit(2)
+          ("", None)
+        }
+        Ok(Some((env_name, passphrase))) =>
+          match encrypt_vault_json(plain_json, passphrase) {
+            Ok(enc) => (enc, Some(env_name))
+            Err(msg) => {
+              write_stderr_line("Error encrypting vault: " + msg)
+              @env.exit(2)
+              ("", None)
+            }
+          }
+        Ok(None) => (plain_json, None)
+      }
+      match write_vault_file_secure(vp, payload) {
+        Ok(_) =>
+          match encrypted_by {
+            Some(env_name) =>
+              write_stderr_line(
+                "[moonleak] Encrypted vault saved to `" +
+                vp +
+                "` (chacha20-hmac-sha256 via $" +
+                env_name +
+                ", mode 0600).",
+              )
+            None =>
+              write_stderr_line(
+                "[moonleak] Warning: wrote plaintext vault to `" +
+                vp +
+                "` (mode 0600). Set MOONLEAK_VAULT_KEY to encrypt at rest, and never commit vault files.",
+              )
+          }
+        Err(msg) => {
+          write_stderr_line("Error writing vault `" + vp + "`: " + msg)
           @env.exit(2)
         }
       }
+    }
     None => ()
   }
   if !write_output(output_path, redacted, exact=true) {
@@ -508,6 +575,8 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
   let mut input_path : String? = None
   let mut output_path : String? = None
   let mut vault_path : String? = None
+  let mut vault_key_env : String? = None
+  let mut delete_vault = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
@@ -517,6 +586,12 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
     } else if a == "--vault" && i + 1 < args.length() {
       vault_path = Some(args[i + 1])
       i = i + 2
+    } else if a == "--vault-key-env" && i + 1 < args.length() {
+      vault_key_env = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--delete-vault" {
+      delete_vault = true
+      i = i + 1
     } else if (a == "-" || !a.has_prefix("-")) && input_path is None {
       input_path = Some(a)
       i = i + 1
@@ -527,20 +602,53 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
   let vp = match vault_path {
     Some(p) => p
     None => {
-      println("Missing required --vault <vault.json>")
+      write_stderr_line("Missing required --vault <vault.json>")
       @env.exit(2)
+      ""
     }
   }
-  let vault_json = @fs.read_file_to_string(vp) catch {
+  let raw_vault_json = @fs.read_file_to_string(vp) catch {
     err => {
-      println("Error reading vault `" + vp + "`: " + io_err_msg(err))
+      write_stderr_line("Error reading vault `" + vp + "`: " + io_err_msg(err))
       @env.exit(2)
+      ""
     }
+  }
+  let vault_json = if is_encrypted_vault_json(raw_vault_json) {
+    let key_res = resolve_vault_passphrase(vault_key_env)
+    match key_res {
+      Err(msg) => {
+        write_stderr_line("Error: " + msg)
+        @env.exit(2)
+        ""
+      }
+      Ok(None) => {
+        write_stderr_line(
+          "Error: vault `" +
+          vp +
+          "` is encrypted. Set environment variable MOONLEAK_VAULT_KEY (or pass --vault-key-env <VAR>).",
+        )
+        @env.exit(2)
+        ""
+      }
+      Ok(Some((_, passphrase))) =>
+        match decrypt_vault_json(raw_vault_json, passphrase) {
+          Ok(plain) => plain
+          Err(msg) => {
+            write_stderr_line("Error decrypting vault `" + vp + "`: " + msg)
+            @env.exit(2)
+            ""
+          }
+        }
+    }
+  } else {
+    raw_vault_json
   }
   let vault = @vault.Vault::from_json_string(vault_json) catch {
     err => {
-      println(err.message())
+      write_stderr_line(err.message())
       @env.exit(2)
+      @vault.Vault::new()
     }
   }
   let (redacted, _) = match read_text_or_stdin(input_path) {
@@ -550,6 +658,36 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
   let restored = vault.restore(redacted)
   if !write_output(output_path, restored, exact=true) {
     @env.exit(2)
+  }
+  let unrestored = @vault.find_unrestored_placeholders(restored)
+  if unrestored.length() > 0 {
+    let list_buf = StringBuilder()
+    for idx = 0; idx < unrestored.length(); idx = idx + 1 {
+      if idx > 0 {
+        list_buf.write_string(", ")
+      }
+      list_buf.write_string(unrestored[idx])
+    }
+    write_stderr_line(
+      "[moonleak] Warning: " +
+      unrestored.length().to_string() +
+      " unrecognized MOONLEAK placeholder(s) remained in output: " +
+      list_buf.to_string() +
+      ". Check for LLM formatting corruption.",
+    )
+  }
+  if delete_vault {
+    try {
+      @fs.remove_file(vp)
+      write_stderr_line("[moonleak] Deleted vault file `" + vp + "`.")
+    } catch {
+      err => {
+        write_stderr_line(
+          "Error deleting vault `" + vp + "`: " + io_err_msg(err),
+        )
+        @env.exit(2)
+      }
+    }
   }
 }
 

@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn find_unrestored_placeholders(String) -> Array[String]
+
 pub fn partial_mask(String) -> String
 
 // Errors
