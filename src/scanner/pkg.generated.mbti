@@ -37,6 +37,7 @@ pub(all) struct ScanOptions {
   filter_placeholders : Bool
   apply_allowlists : Bool
   deduplicate_overlaps : Bool
+  use_ac_prefilter : Bool
 }
 pub fn ScanOptions::default() -> Self
 

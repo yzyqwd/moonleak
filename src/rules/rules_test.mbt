@@ -97,3 +97,100 @@ test "invalid toml or invalid regex raises RuleError" {
   }
   assert_true(caught_re)
 }
+
+///|
+test "re2 preprocessor handles mid-pattern bare inline flags" {
+  let re = @rules.compile_pattern("mid-flag", "\\b(p8e-(?i)[a-z0-9]{8})\\b")
+  assert_true(re.execute("tok=p8e-AbCd1234"[:]).matched())
+  assert_false(re.execute("tok=P8E-AbCd1234"[:]).matched())
+}
+
+///|
+test "re2 preprocessor handles nested negation flags (?-i:...)" {
+  let re = @rules.compile_pattern(
+    "neg-flag", "(?i)(?:(?-i:ATLASSIAN)|jira)=([a-z0-9]{8})",
+  )
+  assert_true(re.execute("ATLASSIAN=Ab12Cd34"[:]).matched())
+  assert_true(re.execute("JIRA=ab12cd34"[:]).matched())
+  assert_false(re.execute("atlassian=ab12cd34"[:]).matched())
+}
+
+///|
+test "re2 preprocessor expands posix classes and hex escapes" {
+  let re_posix = @rules.compile_pattern(
+    "posix-alnum", "\\bpat[[:alnum:]]{6}\\.[[:xdigit:]]{8}\\b",
+  )
+  assert_true(re_posix.execute("key=patAb12Xy.0123abcd"[:]).matched())
+  assert_false(re_posix.execute("key=patAb12Xy.0123zzzz"[:]).matched())
+
+  let re_hex = @rules.compile_pattern(
+    "hex-backtick", "[\\x60'\"]secret[\\x60'\"]",
+  )
+  assert_true(re_hex.execute("`secret`"[:]).matched())
+  assert_false(re_hex.execute("xsecret6"[:]).matched())
+}
+
+///|
+test "re2 preprocessor translates Go named capture groups (?P<name>...)" {
+  let re = @rules.compile_pattern("go-named", "prefix-(?P<tok>[A-Za-z0-9]{8})")
+  let m = re.execute("prefix-Ab12Cd34"[:])
+  assert_true(m.matched())
+  assert_eq(m.get(1).map(fn(v) { v.to_owned() }), Some("Ab12Cd34"))
+  assert_eq(re.group_by_name("tok"), Some(1))
+}
+
+///|
+test "re2 preprocessor handles \\z anchor and literal braces/brackets" {
+  let re_z = @rules.compile_pattern("end-z", "sha256~[a-z0-9]{6}(?:\\s|\\z)")
+  assert_true(re_z.execute("sha256~abc123"[:]).matched())
+
+  let re_brace = @rules.compile_pattern("lit-brace", "^\\$(?:\\d+|{\\d+})$")
+  assert_true(re_brace.execute("${42}"[:]).matched())
+
+  let re_bracket = @rules.compile_pattern("lit-bracket", "[^:]+:\\[[^]]+]")
+  assert_true(re_bracket.execute("user:[pass]"[:]).matched())
+}
+
+///|
+test "toml parser supports path-only rules and allowlist condition AND" {
+  let sample =
+    #|title = "Gitleaks Compat"
+    #|
+    #|[[rules]]
+    #|id = "pkcs12-file"
+    #|description = "PKCS12 key archive"
+    #|path = '''(?i)^.*\.(p12|pfx)$'''
+    #|
+    #|[[rules]]
+    #|id = "cond-rule"
+    #|description = "Conditional Allowlist Rule"
+    #|regex = '''ctok_[A-Za-z0-9]{16}'''
+    #|keywords = ["ctok_"]
+    #|
+    #|  [[rules.allowlists]]
+    #|  condition = "AND"
+    #|  paths = ['''tests/.*''']
+    #|  regexes = ['''ctok_demo_.*''']
+    #|
+  let compiled = @rules.compile_toml(sample)
+  assert_eq(compiled.rules.length(), 2)
+  assert_true(compiled.rules[0].regex is None)
+  assert_true(compiled.rules[0].path_regex is Some(_))
+  assert_eq(compiled.rules[1].allowlists[0].condition, @rules.And)
+}
+
+///|
+test "toml parser preserves emoji and unicode in strings without corruption" {
+  let sample =
+    #|title = "MoonLeak 🚀 中文规则集"
+    #|
+    #|[[rules]]
+    #|id = "emoji-desc-rule"
+    #|description = "检测敏感密钥 🔐"
+    #|regex = '''emtok_[A-Za-z0-9]{16}'''
+    #|keywords = ["emtok_"]
+    #|
+  let parsed = @rules.parse_toml(sample)
+  assert_eq(parsed.title, "MoonLeak 🚀 中文规则集")
+  assert_eq(parsed.rules[0].description, "检测敏感密钥 🔐")
+}

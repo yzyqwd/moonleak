@@ -88,11 +88,11 @@ fn is_key_char(ch : Int32) -> Bool {
 
 ///|
 fn TomlCursor::read_ident(self : TomlCursor) -> String {
-  let buf = StringBuilder()
+  let start = self.pos
   while !self.eof() && is_key_char(self.peek()) {
-    buf.write_char(self.advance().unsafe_to_char())
+    let _ = self.advance()
   }
-  buf.to_string()
+  self.src[start:self.pos].to_owned()
 }
 
 ///|
@@ -111,15 +111,16 @@ fn TomlCursor::read_string(self : TomlCursor) -> String raise RuleError {
       if self.peek() == 10 {
         let _ = self.advance()
       }
-      let buf = StringBuilder()
+      let content_start = self.pos
       while !self.eof() {
         if self.peek() == 39 && self.peek_at(1) == 39 && self.peek_at(2) == 39 {
+          let content_end = self.pos
           let _ = self.advance()
           let _ = self.advance()
           let _ = self.advance()
-          return buf.to_string()
+          return self.src[content_start:content_end].to_owned()
         }
-        buf.write_char(self.advance().unsafe_to_char())
+        let _ = self.advance()
       }
       raise TomlParseError(
         line=start_line,
@@ -127,11 +128,13 @@ fn TomlCursor::read_string(self : TomlCursor) -> String raise RuleError {
       )
     } else {
       let _ = self.advance()
-      let buf = StringBuilder()
+      let content_start = self.pos
       while !self.eof() {
-        let ch = self.advance()
+        let ch = self.peek()
         if ch == 39 {
-          return buf.to_string()
+          let content_end = self.pos
+          let _ = self.advance()
+          return self.src[content_start:content_end].to_owned()
         }
         if ch == 10 {
           raise TomlParseError(
@@ -139,7 +142,7 @@ fn TomlCursor::read_string(self : TomlCursor) -> String raise RuleError {
             message="unterminated literal string",
           )
         }
-        buf.write_char(ch.unsafe_to_char())
+        let _ = self.advance()
       }
       raise TomlParseError(
         line=start_line,
@@ -163,28 +166,41 @@ fn TomlCursor::read_string(self : TomlCursor) -> String raise RuleError {
       let _ = self.advance()
     }
     let buf = StringBuilder()
+    let mut seg_start = self.pos
     while !self.eof() {
       if is_multi &&
         self.peek() == 34 &&
         self.peek_at(1) == 34 &&
         self.peek_at(2) == 34 {
+        if self.pos > seg_start {
+          buf.write_view(self.src[seg_start:self.pos])
+        }
         let _ = self.advance()
         let _ = self.advance()
         let _ = self.advance()
         return buf.to_string()
       }
-      let ch = self.advance()
+      let ch = self.peek()
       if !is_multi && ch == 34 {
+        if self.pos > seg_start {
+          buf.write_view(self.src[seg_start:self.pos])
+        }
+        let _ = self.advance()
         return buf.to_string()
       }
       if ch == 92 {
         // Backslash escape
+        if self.pos > seg_start {
+          buf.write_view(self.src[seg_start:self.pos])
+        }
+        let _ = self.advance()
         if self.eof() {
           raise TomlParseError(
             line=start_line,
             message="trailing backslash in string",
           )
         }
+        let esc_start = self.pos
         let esc = self.advance()
         match esc {
           110 => buf.write_char('\n')
@@ -194,11 +210,15 @@ fn TomlCursor::read_string(self : TomlCursor) -> String raise RuleError {
           92 => buf.write_char('\\')
           _ => {
             buf.write_char('\\')
-            buf.write_char(esc.unsafe_to_char())
+            if esc >= 0xD800 && esc <= 0xDBFF && !self.eof() {
+              let _ = self.advance()
+            }
+            buf.write_view(self.src[esc_start:self.pos])
           }
         }
+        seg_start = self.pos
       } else {
-        buf.write_char(ch.unsafe_to_char())
+        let _ = self.advance()
       }
     }
     raise TomlParseError(line=start_line, message="unterminated basic string")
@@ -244,15 +264,15 @@ fn TomlCursor::read_string_array(
 
 ///|
 fn TomlCursor::read_raw_token(self : TomlCursor) -> String {
-  let buf = StringBuilder()
+  let start = self.pos
   while !self.eof() {
     let ch = self.peek()
     if ch == 10 || ch == 13 || ch == 35 || ch == 32 || ch == 9 {
       break
     }
-    buf.write_char(self.advance().unsafe_to_char())
+    let _ = self.advance()
   }
-  buf.to_string()
+  self.src[start:self.pos].to_owned()
 }
 
 ///|
@@ -365,6 +385,7 @@ priv struct MutableAllowlist {
   regexes : Array[String]
   stopwords : Array[String]
   mut regex_target : AllowlistTarget
+  mut condition : AllowlistCondition
 }
 
 ///|
@@ -375,6 +396,7 @@ fn MutableAllowlist::new() -> MutableAllowlist {
     regexes: [],
     stopwords: [],
     regex_target: Secret,
+    condition: Or,
   }
 }
 
@@ -386,6 +408,7 @@ fn MutableAllowlist::freeze(self : MutableAllowlist) -> Allowlist {
     regexes: self.regexes,
     stopwords: self.stopwords,
     regex_target: self.regex_target,
+    condition: self.condition,
   }
 }
 
@@ -394,11 +417,13 @@ priv struct MutableRule {
   mut id : String
   mut description : String
   mut regex : String
+  mut path : String
   keywords : Array[String]
   mut entropy : Double
   mut secret_group : Int32
   mut severity : Severity
   mut category : RuleCategory
+  mut span_mode : SpanMode
   tags : Array[String]
   allowlists : Array[MutableAllowlist]
 }
@@ -409,11 +434,13 @@ fn MutableRule::new() -> MutableRule {
     id: "",
     description: "",
     regex: "",
+    path: "",
     keywords: [],
     entropy: 0.0,
     secret_group: 0,
     severity: High,
     category: Generic,
+    span_mode: Match,
     tags: [],
     allowlists: [],
   }
@@ -429,11 +456,13 @@ fn MutableRule::freeze(self : MutableRule) -> RuleDef {
     id: self.id,
     description: self.description,
     regex: self.regex,
+    path: self.path,
     keywords: self.keywords,
     entropy: self.entropy,
     secret_group: self.secret_group,
     severity: self.severity,
     category: self.category,
+    span_mode: self.span_mode,
     tags: self.tags,
     allowlists: als,
   }
@@ -476,6 +505,22 @@ fn parse_allowlist_target(s : String) -> AllowlistTarget {
 }
 
 ///|
+fn parse_allowlist_condition(s : String) -> AllowlistCondition {
+  match to_lower_ascii(s) {
+    "and" => And
+    _ => Or
+  }
+}
+
+///|
+fn parse_span_mode(s : String) -> SpanMode {
+  match to_lower_ascii(s) {
+    "pem-block" | "pem_block" | "pemblock" => PemBlock
+    _ => Match
+  }
+}
+
+///|
 fn apply_allowlist_kv(
   al : MutableAllowlist,
   key : String,
@@ -503,6 +548,7 @@ fn apply_allowlist_kv(
     }
     "regexTarget" | "regex_target" =>
       al.regex_target = parse_allowlist_target(cur.read_string())
+    "condition" => al.condition = parse_allowlist_condition(cur.read_string())
     _ => cur.skip_unknown_value()
   }
 }
@@ -596,6 +642,7 @@ pub fn parse_toml(content : String) -> RulesetConfig raise RuleError {
           "id" => r.id = cur.read_string()
           "description" => r.description = cur.read_string()
           "regex" => r.regex = cur.read_string()
+          "path" => r.path = cur.read_string()
           "keywords" => {
             let arr = cur.read_string_array()
             for x in arr {
@@ -618,6 +665,8 @@ pub fn parse_toml(content : String) -> RulesetConfig raise RuleError {
           }
           "severity" => r.severity = parse_severity(cur.read_string())
           "category" => r.category = parse_category(cur.read_string())
+          "spanMode" | "span_mode" =>
+            r.span_mode = parse_span_mode(cur.read_string())
           _ => cur.skip_unknown_value()
         }
       }
@@ -630,10 +679,10 @@ pub fn parse_toml(content : String) -> RulesetConfig raise RuleError {
   }
   let frozen_rules : Array[RuleDef] = []
   for r in rules {
-    if r.id.length() == 0 || r.regex.length() == 0 {
+    if r.id.length() == 0 || (r.regex.length() == 0 && r.path.length() == 0) {
       raise TomlParseError(
         line=cur.line,
-        message="each [[rules]] entry must define both `id` and `regex`",
+        message="each [[rules]] entry must define `id` and at least one of `regex` or `path`",
       )
     }
     frozen_rules.push(r.freeze())

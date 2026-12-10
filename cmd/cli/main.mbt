@@ -129,14 +129,11 @@ fn load_ignore_patterns(root_dir : String) -> Array[String] {
   let mut start = 0
   for i = 0; i <= text.length(); i = i + 1 {
     if i == text.length() || text.code_unit_at(i) == '\n' {
-      let buf = StringBuilder()
-      for k = start; k < i; k = k + 1 {
-        let cu = text.code_unit_at(k)
-        if cu != '\r' {
-          buf.write_char(cu.to_int().unsafe_to_char())
-        }
+      let mut end = i
+      if end > start && text.code_unit_at(end - 1) == '\r' {
+        end = end - 1
       }
-      let trimmed = buf.to_string().trim().to_owned()
+      let trimmed = text[start:end].trim().to_owned()
       if trimmed.length() > 0 && !trimmed.has_prefix("#") {
         patterns.push(trimmed)
       }

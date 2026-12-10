@@ -111,3 +111,40 @@ test "equivalence with naive matcher on dense overlapping text" {
     }
   }
 }
+
+///|
+test "flat ascii dfa matches case-insensitively across mixed case and punctuation" {
+  let patterns = ["AKIA", "sk-proj-", "Bearer", "PRIVATE KEY-----"]
+  let ac = @ac.Automaton::new(patterns, case_insensitive=true)
+  let text = "auth: bEaReR xyz; aws=akia123; key=SK-PROJ-999; -----begin private key-----"
+  let matches = ac.find_all(text)
+  assert_eq(matches.length(), 4)
+  assert_eq(matches[0].pattern_id, 2)
+  assert_eq(matches[1].pattern_id, 0)
+  assert_eq(matches[2].pattern_id, 1)
+  assert_eq(matches[3].pattern_id, 3)
+}
+
+///|
+test "non-ascii unicode keywords coexist with ascii keywords" {
+  let patterns = ["密钥", "凭证=", "sk-"]
+  let ac = @ac.Automaton::new(patterns, case_insensitive=true)
+  let text = "日志🚀：检测到密钥与凭证=SK-abc123🔥"
+  let ids = ac.find_matched_ids(text)
+  assert_eq(ids, [0, 1, 2])
+  let matches = ac.find_all(text)
+  assert_eq(matches.length(), 3)
+}
+
+///|
+test "surrogate pair emojis never corrupt automaton state transitions" {
+  let patterns = ["ghp_", "AIza"]
+  let ac = @ac.Automaton::new(patterns, case_insensitive=true)
+  let text = "🚀🔥👨‍👩‍👧‍👦 ghp_test123 🎉 AIzaXYZ"
+  let matches = ac.find_all(text)
+  assert_eq(matches.length(), 2)
+  assert_eq(matches[0].pattern_id, 0)
+  assert_eq(matches[1].pattern_id, 1)
+  assert_eq(text[matches[0].start:matches[0].end].to_owned(), "ghp_")
+  assert_eq(text[matches[1].start:matches[1].end].to_owned(), "AIza")
+}

@@ -113,12 +113,12 @@ pub fn normalized_entropy(s : String) -> Double {
 ///|
 fn to_ascii_lower(s : String) -> String {
   let buf = StringBuilder()
-  for i = 0; i < s.length(); i = i + 1 {
-    let cu = s.code_unit_at(i).to_int()
-    if cu >= 65 && cu <= 90 {
-      buf.write_char((cu + 32).unsafe_to_char())
+  for ch in s {
+    let cp = ch.to_int()
+    if cp >= 65 && cp <= 90 {
+      buf.write_char((cp + 32).unsafe_to_char())
     } else {
-      buf.write_char(cu.unsafe_to_char())
+      buf.write_char(ch)
     }
   }
   buf.to_string()

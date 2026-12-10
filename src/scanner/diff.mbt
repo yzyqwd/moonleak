@@ -60,16 +60,68 @@ fn split_lines(text : String) -> Array[String] {
 }
 
 ///|
+fn Scanner::flush_added_block(
+  self : Scanner,
+  file : String,
+  start_line : Int32,
+  added_lines : Array[String],
+  findings : Array[Finding],
+) -> Unit {
+  if added_lines.length() == 0 {
+    return
+  }
+  let block_buf = StringBuilder()
+  for i = 0; i < added_lines.length(); i = i + 1 {
+    if i > 0 {
+      block_buf.write_char('\n')
+    }
+    block_buf.write_string(added_lines[i])
+  }
+  let block = block_buf.to_string()
+  let block_findings = self.scan(block, file~)
+  for f in block_findings {
+    let real_line = start_line + f.line - 1
+    let real_end_line = start_line + f.end_line - 1
+    let fixed_fp = compute_fingerprint(file, f.rule_id, real_line, f.secret)
+    findings.push({
+      rule_id: f.rule_id,
+      description: f.description,
+      severity: f.severity,
+      category: f.category,
+      file,
+      line: real_line,
+      column: f.column,
+      end_line: real_end_line,
+      end_column: f.end_column,
+      start_offset: f.start_offset,
+      end_offset: f.end_offset,
+      secret: f.secret,
+      matched: f.matched,
+      line_text: f.line_text,
+      entropy: f.entropy,
+      fingerprint: fixed_fp,
+    })
+  }
+  added_lines.clear()
+}
+
+///|
 /// Scan a Git Unified Diff (e.g. `git diff --cached`), inspecting only newly
-/// added lines (`+...`) and reporting accurate target file paths and line numbers.
+/// added lines (`+...`) — including contiguous multi-line additions such as PEM
+/// private keys — and reporting accurate target file paths and line numbers.
 pub fn Scanner::scan_diff(self : Scanner, diff_text : String) -> Array[Finding] {
   let lines = split_lines(diff_text)
   let findings : Array[Finding] = []
   let mut current_file = "<diff>"
   let mut current_line = 0
   let mut in_hunk = false
+  let added_lines : Array[String] = []
+  let mut block_start_line = 0
   for raw_line in lines {
     if raw_line.has_prefix("+++ ") {
+      self.flush_added_block(
+        current_file, block_start_line, added_lines, findings,
+      )
       let raw_path = slice_string(raw_line, 4, raw_line.length())
       current_file = if raw_path == "/dev/null" {
         "<deleted>"
@@ -80,10 +132,16 @@ pub fn Scanner::scan_diff(self : Scanner, diff_text : String) -> Array[Finding] 
       continue
     }
     if raw_line.has_prefix("--- ") || raw_line.has_prefix("diff --git ") {
+      self.flush_added_block(
+        current_file, block_start_line, added_lines, findings,
+      )
       in_hunk = false
       continue
     }
     if raw_line.has_prefix("@@ ") {
+      self.flush_added_block(
+        current_file, block_start_line, added_lines, findings,
+      )
       current_line = parse_hunk_new_start(raw_line)
       in_hunk = true
       continue
@@ -92,41 +150,24 @@ pub fn Scanner::scan_diff(self : Scanner, diff_text : String) -> Array[Finding] 
       continue
     }
     if raw_line.has_prefix("+") && !raw_line.has_prefix("+++") {
-      let added = slice_string(raw_line, 1, raw_line.length())
-      let line_findings = self.scan(added, file=current_file)
-      for f in line_findings {
-        let fixed_fp = compute_fingerprint(
-          current_file,
-          f.rule_id,
-          current_line,
-          f.secret,
-        )
-        findings.push({
-          rule_id: f.rule_id,
-          description: f.description,
-          severity: f.severity,
-          category: f.category,
-          file: current_file,
-          line: current_line,
-          column: f.column,
-          end_line: current_line,
-          end_column: f.end_column,
-          start_offset: f.start_offset,
-          end_offset: f.end_offset,
-          secret: f.secret,
-          matched: f.matched,
-          line_text: added,
-          entropy: f.entropy,
-          fingerprint: fixed_fp,
-        })
+      if added_lines.length() == 0 {
+        block_start_line = current_line
       }
+      added_lines.push(slice_string(raw_line, 1, raw_line.length()))
       current_line = current_line + 1
     } else if raw_line.has_prefix("-") {
+      self.flush_added_block(
+        current_file, block_start_line, added_lines, findings,
+      )
       // Removed line does not advance new-file line counter
       continue
     } else if raw_line.has_prefix(" ") {
+      self.flush_added_block(
+        current_file, block_start_line, added_lines, findings,
+      )
       current_line = current_line + 1
     }
   }
+  self.flush_added_block(current_file, block_start_line, added_lines, findings)
   findings
 }

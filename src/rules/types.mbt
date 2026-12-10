@@ -69,6 +69,24 @@ pub(all) enum AllowlistTarget {
 }
 
 ///|
+/// How multiple non-empty criteria inside a single allowlist combine.
+#derive(Eq, Debug)
+pub(all) enum AllowlistCondition {
+  Or
+  And
+}
+
+///|
+/// How a matched finding's secret span is determined for reporting and redaction.
+#derive(Eq, Debug)
+pub(all) enum SpanMode {
+  /// Standard single-match / capture-group span.
+  Match
+  /// Extend from PEM/PGP header through the full private key body and END marker.
+  PemBlock
+}
+
+///|
 /// Uncompiled Gitleaks-compatible allowlist definition.
 #derive(Eq, Debug)
 pub(all) struct Allowlist {
@@ -77,6 +95,7 @@ pub(all) struct Allowlist {
   regexes : Array[String]
   stopwords : Array[String]
   regex_target : AllowlistTarget
+  condition : AllowlistCondition
 }
 
 ///|
@@ -87,6 +106,7 @@ pub fn Allowlist::empty() -> Allowlist {
     regexes: [],
     stopwords: [],
     regex_target: Secret,
+    condition: Or,
   }
 }
 
@@ -97,11 +117,13 @@ pub(all) struct RuleDef {
   id : String
   description : String
   regex : String
+  path : String
   keywords : Array[String]
   entropy : Double
   secret_group : Int32
   severity : Severity
   category : RuleCategory
+  span_mode : SpanMode
   tags : Array[String]
   allowlists : Array[Allowlist]
 }
@@ -141,13 +163,15 @@ pub struct CompiledAllowlist {
   content_regexes : Array[@regexp.Regexp]
   stopwords : Array[String]
   regex_target : AllowlistTarget
+  condition : AllowlistCondition
 }
 
 ///|
 /// Compiled detection rule ready for scanning.
 pub struct CompiledRule {
   def : RuleDef
-  regex : @regexp.Regexp
+  regex : @regexp.Regexp?
+  path_regex : @regexp.Regexp?
   allowlists : Array[CompiledAllowlist]
 }
 

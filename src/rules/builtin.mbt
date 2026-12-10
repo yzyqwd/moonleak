@@ -9,16 +9,19 @@ fn mk_rule(
   severity : Severity,
   category : RuleCategory,
   tags : Array[String],
+  span_mode~ : SpanMode = Match,
 ) -> RuleDef {
   {
     id,
     description,
     regex,
+    path: "",
     keywords,
     entropy,
     secret_group,
     severity,
     category,
+    span_mode,
     tags,
     allowlists: [],
   }
@@ -41,6 +44,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
         "replace_me", "dummy_secret",
       ],
       regex_target: Secret,
+      condition: Or,
     },
   ]
   let rules : Array[RuleDef] = [
@@ -404,7 +408,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
     // --- Private Keys & Auth Tokens (5) ---
     mk_rule(
       "private-key-pem",
-      "PEM Private Key Header",
+      "PEM Private Key Block",
       "-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
       ["PRIVATE KEY-----"],
       0.0,
@@ -412,6 +416,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
       Critical,
       PrivateKey,
       ["crypto", "private-key"],
+      span_mode=PemBlock,
     ),
     mk_rule(
       "pgp-private-key",
@@ -423,6 +428,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
       Critical,
       PrivateKey,
       ["crypto", "pgp"],
+      span_mode=PemBlock,
     ),
     mk_rule(
       "jwt-token",

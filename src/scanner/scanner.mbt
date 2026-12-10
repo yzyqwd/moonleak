@@ -28,6 +28,7 @@ pub(all) struct ScanOptions {
   filter_placeholders : Bool
   apply_allowlists : Bool
   deduplicate_overlaps : Bool
+  use_ac_prefilter : Bool
 }
 
 ///|
@@ -37,62 +38,110 @@ pub fn ScanOptions::default() -> ScanOptions {
     filter_placeholders: true,
     apply_allowlists: true,
     deduplicate_overlaps: true,
+    use_ac_prefilter: true,
   }
 }
 
 ///|
 /// Multi-stage secret scanner combining Aho-Corasick pre-filtering,
-/// RE2 linear-time regex matching, Shannon entropy verification,
+/// windowed linear-time regex matching, Shannon entropy verification,
 /// placeholder filtering, and Gitleaks-style allowlists.
 pub struct Scanner {
   priv ruleset : @rules.CompiledRuleset
   priv ac : @ac.Automaton
   priv keyword_to_rules : Array[Array[Int32]]
   priv always_run_rules : Array[Int32]
+  priv path_only_rules : Array[Int32]
   priv options : ScanOptions
 }
 
 ///|
 fn ascii_lower(s : String) -> String {
   let buf = StringBuilder()
-  for i = 0; i < s.length(); i = i + 1 {
-    let cu = s.code_unit_at(i).to_int()
-    if cu >= 65 && cu <= 90 {
-      buf.write_char((cu + 32).unsafe_to_char())
+  for ch in s {
+    let cp = ch.to_int()
+    if cp >= 65 && cp <= 90 {
+      buf.write_char((cp + 32).unsafe_to_char())
     } else {
-      buf.write_char(cu.unsafe_to_char())
+      buf.write_char(ch)
     }
   }
   buf.to_string()
 }
 
 ///|
-fn slice_string(s : String, start : Int32, end : Int32) -> String {
-  let safe_start = if start < 0 { 0 } else { start }
-  let safe_end = if end > s.length() { s.length() } else { end }
-  if safe_start >= safe_end {
-    return ""
-  }
-  let buf = StringBuilder()
-  for i = safe_start; i < safe_end; i = i + 1 {
-    buf.write_char(s.code_unit_at(i).to_int().unsafe_to_char())
-  }
-  buf.to_string()
+fn is_low_surrogate(cu : Int32) -> Bool {
+  cu >= 0xDC00 && cu <= 0xDFFF
 }
 
 ///|
-fn index_of_substring(haystack : String, needle : String) -> Int32 {
-  let hlen = haystack.length()
+fn align_start(s : String, idx : Int32) -> Int32 {
+  let clamped = if idx < 0 {
+    0
+  } else if idx > s.length() {
+    s.length()
+  } else {
+    idx
+  }
+  if clamped > 0 &&
+    clamped < s.length() &&
+    is_low_surrogate(s.code_unit_at(clamped).to_int()) {
+    clamped - 1
+  } else {
+    clamped
+  }
+}
+
+///|
+fn align_end(s : String, idx : Int32) -> Int32 {
+  let clamped = if idx < 0 {
+    0
+  } else if idx > s.length() {
+    s.length()
+  } else {
+    idx
+  }
+  if clamped > 0 &&
+    clamped < s.length() &&
+    is_low_surrogate(s.code_unit_at(clamped).to_int()) {
+    clamped + 1
+  } else {
+    clamped
+  }
+}
+
+///|
+fn slice_string(s : String, start : Int32, end : Int32) -> String {
+  let safe_start = align_start(s, start)
+  let safe_end = align_end(s, end)
+  if safe_start >= safe_end {
+    return ""
+  }
+  s[safe_start:safe_end].to_owned()
+}
+
+///|
+fn index_of_substring_from(
+  haystack : String,
+  needle : String,
+  start : Int32,
+  limit : Int32,
+) -> Int32 {
+  let hlen = if limit < haystack.length() { limit } else { haystack.length() }
   let nlen = needle.length()
   if nlen == 0 {
-    return 0
+    return start
   }
-  if nlen > hlen {
+  if start < 0 || start + nlen > hlen {
     return -1
   }
-  for i = 0; i <= hlen - nlen; i = i + 1 {
+  let first = needle.code_unit_at(0)
+  for i = start; i <= hlen - nlen; i = i + 1 {
+    if haystack.code_unit_at(i) != first {
+      continue
+    }
     let mut ok = true
-    for j = 0; j < nlen; j = j + 1 {
+    for j = 1; j < nlen; j = j + 1 {
       if haystack.code_unit_at(i + j) != needle.code_unit_at(j) {
         ok = false
         break
@@ -106,6 +155,11 @@ fn index_of_substring(haystack : String, needle : String) -> Int32 {
 }
 
 ///|
+fn index_of_substring(haystack : String, needle : String) -> Int32 {
+  index_of_substring_from(haystack, needle, 0, haystack.length())
+}
+
+///|
 /// Build a `Scanner` from a compiled ruleset and scan options.
 pub fn Scanner::new(
   ruleset : @rules.CompiledRuleset,
@@ -115,8 +169,16 @@ pub fn Scanner::new(
   let keyword_index : Map[String, Int32] = Map([])
   let keyword_to_rules : Array[Array[Int32]] = []
   let always_run_rules : Array[Int32] = []
+  let path_only_rules : Array[Int32] = []
   for r_idx = 0; r_idx < ruleset.rules.length(); r_idx = r_idx + 1 {
-    let kws = ruleset.rules[r_idx].def.keywords
+    let compiled = ruleset.rules[r_idx]
+    if compiled.regex is None {
+      if compiled.path_regex is Some(_) {
+        path_only_rules.push(r_idx)
+      }
+      continue
+    }
+    let kws = compiled.def.keywords
     if kws.length() == 0 {
       always_run_rules.push(r_idx)
     } else {
@@ -141,7 +203,7 @@ pub fn Scanner::new(
     }
   }
   let ac = @ac.Automaton::new(keywords, case_insensitive=true)
-  { ruleset, ac, keyword_to_rules, always_run_rules, options, }
+  { ruleset, ac, keyword_to_rules, always_run_rules, path_only_rules, options, }
 }
 
 ///|
@@ -190,6 +252,31 @@ fn offset_to_line_col(
 }
 
 ///|
+fn line_bounds_for_offset(
+  text_len : Int32,
+  line_starts : Array[Int32],
+  offset : Int32,
+) -> (Int32, Int32) {
+  let mut lo = 0
+  let mut hi = line_starts.length() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if line_starts[mid] <= offset {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  let row_start = line_starts[lo]
+  let row_end = if lo + 1 < line_starts.length() {
+    line_starts[lo + 1]
+  } else {
+    text_len
+  }
+  (row_start, row_end)
+}
+
+///|
 fn extract_line(
   text : String,
   line_starts : Array[Int32],
@@ -227,7 +314,14 @@ fn is_path_allowlisted(
   file : String,
 ) -> Bool {
   for al in allowlists {
-    if regex_matches_any(al.path_regexes, file) {
+    if al.path_regexes.length() == 0 {
+      continue
+    }
+    let requires_other = match al.condition {
+      And => al.stopwords.length() > 0 || al.content_regexes.length() > 0
+      Or => false
+    }
+    if !requires_other && regex_matches_any(al.path_regexes, file) {
       return true
     }
   }
@@ -244,24 +338,192 @@ fn is_finding_allowlisted(
 ) -> Bool {
   let secret_lower = ascii_lower(secret)
   for al in allowlists {
-    if regex_matches_any(al.path_regexes, file) {
-      return true
+    let has_path = al.path_regexes.length() > 0
+    let has_stop = al.stopwords.length() > 0
+    let has_re = al.content_regexes.length() > 0
+    if !has_path && !has_stop && !has_re {
+      continue
     }
-    for sw in al.stopwords {
-      if secret_lower.contains(sw) {
-        return true
+    let path_hit = if has_path {
+      regex_matches_any(al.path_regexes, file)
+    } else {
+      false
+    }
+    let mut stop_hit = false
+    if has_stop {
+      for sw in al.stopwords {
+        if secret_lower.contains(sw) {
+          stop_hit = true
+          break
+        }
       }
     }
-    let target = match al.regex_target {
-      Secret => secret
-      Match => matched
-      Line => line_text
+    let re_hit = if has_re {
+      let target = match al.regex_target {
+        Secret => secret
+        Match => matched
+        Line => line_text
+      }
+      regex_matches_any(al.content_regexes, target)
+    } else {
+      false
     }
-    if regex_matches_any(al.content_regexes, target) {
-      return true
+    match al.condition {
+      Or => if path_hit || stop_hit || re_hit { return true }
+      And => {
+        let ok = (!has_path || path_hit) &&
+          (!has_stop || stop_hit) &&
+          (!has_re || re_hit)
+        if ok {
+          return true
+        }
+      }
     }
   }
   false
+}
+
+///|
+fn is_pem_base64_char(cu : Int32) -> Bool {
+  (cu >= 65 && cu <= 90) ||
+  (cu >= 97 && cu <= 122) ||
+  (cu >= 48 && cu <= 57) ||
+  cu == 43 ||
+  cu == 47 ||
+  cu == 61 ||
+  cu == 45 ||
+  cu == 95
+}
+
+///|
+fn is_pem_header_meta_line(line : String) -> Bool {
+  line.has_prefix("Proc-Type:") ||
+  line.has_prefix("DEK-Info:") ||
+  line.has_prefix("Version:") ||
+  line.has_prefix("Comment:") ||
+  line.has_prefix("Charset:") ||
+  line.has_prefix("Hash:")
+}
+
+///|
+fn is_pem_body_line(line : String) -> Bool {
+  let trimmed = line.trim().to_owned()
+  let n = trimmed.length()
+  if n < 8 {
+    return false
+  }
+  for i = 0; i < n; i = i + 1 {
+    if !is_pem_base64_char(trimmed.code_unit_at(i).to_int()) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Extend a matched PEM/PGP private key header through the full private key body
+/// and closing `-----END ...-----` marker (or through contiguous base64 body lines
+/// when the key block is truncated without a footer).
+fn extend_pem_block(
+  content : String,
+  match_start : Int32,
+  match_end : Int32,
+  header : String,
+) -> Int32 {
+  let content_len = content.length()
+  let max_search = if match_end + 16384 < content_len {
+    match_end + 16384
+  } else {
+    content_len
+  }
+  // 1. Try exact matching footer: `-----BEGIN <LABEL>-----` -> `-----END <LABEL>-----`
+  if header.has_prefix("-----BEGIN ") && header.has_suffix("-----") {
+    let label = slice_string(header, 11, header.length() - 5)
+    let end_marker = "-----END " + label + "-----"
+    let found = index_of_substring_from(
+      content, end_marker, match_end, max_search,
+    )
+    if found >= 0 {
+      return found + end_marker.length()
+    }
+  }
+  // 2. Fallback: find any `-----END ...PRIVATE KEY...-----` within window
+  let mut search_pos = match_end
+  while search_pos < max_search {
+    let idx = index_of_substring_from(
+      content, "-----END ", search_pos, max_search,
+    )
+    if idx < 0 {
+      break
+    }
+    let line_limit = if idx + 64 < max_search { idx + 64 } else { max_search }
+    let close_idx = index_of_substring_from(
+      content,
+      "-----",
+      idx + 9,
+      line_limit,
+    )
+    if close_idx > idx {
+      let candidate = slice_string(content, idx, close_idx + 5)
+      if !candidate.contains("\n") && candidate.contains("PRIVATE KEY") {
+        return close_idx + 5
+      }
+    }
+    search_pos = idx + 9
+  }
+  // 3. Truncated key fallback: consume contiguous PEM metadata & base64 armor lines
+  let mut pos = match_end
+  // Skip rest of header line up to newline
+  while pos < max_search &&
+        (
+          content.code_unit_at(pos) == ' ' ||
+          content.code_unit_at(pos) == '\t' ||
+          content.code_unit_at(pos) == '\r'
+        ) {
+    pos = pos + 1
+  }
+  if pos >= max_search || content.code_unit_at(pos) != '\n' {
+    return match_end
+  }
+  pos = pos + 1
+  let mut last_valid_end = match_end
+  let mut saw_body = false
+  let mut empty_lines = 0
+  while pos < max_search {
+    let line_start = pos
+    while pos < max_search && content.code_unit_at(pos) != '\n' {
+      pos = pos + 1
+    }
+    let mut line_end = pos
+    if line_end > line_start && content.code_unit_at(line_end - 1) == '\r' {
+      line_end = line_end - 1
+    }
+    let line = slice_string(content, line_start, line_end)
+    let trimmed = line.trim().to_owned()
+    if trimmed.length() == 0 {
+      empty_lines = empty_lines + 1
+      if empty_lines > 1 || saw_body {
+        break
+      }
+    } else if !saw_body && is_pem_header_meta_line(trimmed) {
+      empty_lines = 0
+      last_valid_end = line_end
+    } else if is_pem_body_line(trimmed) {
+      empty_lines = 0
+      saw_body = true
+      last_valid_end = line_end
+    } else {
+      break
+    }
+    if pos < max_search && content.code_unit_at(pos) == '\n' {
+      pos = pos + 1
+    }
+  }
+  if saw_body && last_valid_end > match_start {
+    last_valid_end
+  } else {
+    match_end
+  }
 }
 
 ///|
@@ -343,20 +605,6 @@ fn compare_findings(a : Finding, b : Finding) -> Int32 {
 }
 
 ///|
-fn sort_findings(findings : Array[Finding]) -> Unit {
-  let n = findings.length()
-  for i = 1; i < n; i = i + 1 {
-    let key = findings[i]
-    let mut j = i - 1
-    while j >= 0 && compare_findings(findings[j], key) > 0 {
-      findings[j + 1] = findings[j]
-      j = j - 1
-    }
-    findings[j + 1] = key
-  }
-}
-
-///|
 fn deduplicate_overlapping(sorted : Array[Finding]) -> Array[Finding] {
   let result : Array[Finding] = []
   for f in sorted {
@@ -388,146 +636,340 @@ fn deduplicate_overlapping(sorted : Array[Finding]) -> Array[Finding] {
 }
 
 ///|
+fn append_window(
+  windows : Array[(Int32, Int32)],
+  w_start : Int32,
+  w_end : Int32,
+) -> Unit {
+  let n = windows.length()
+  if n > 0 {
+    let (prev_s, prev_e) = windows[n - 1]
+    if w_start <= prev_e && w_end >= prev_s {
+      let merged_s = if w_start < prev_s { w_start } else { prev_s }
+      let merged_e = if w_end > prev_e { w_end } else { prev_e }
+      windows[n - 1] = (merged_s, merged_e)
+      return
+    }
+  }
+  windows.push((w_start, w_end))
+}
+
+///|
+fn merge_windows(windows : Array[(Int32, Int32)]) -> Array[(Int32, Int32)] {
+  if windows.length() <= 1 {
+    return windows
+  }
+  windows.sort_by(fn(a, b) { if a.0 != b.0 { a.0 - b.0 } else { a.1 - b.1 } })
+  let merged : Array[(Int32, Int32)] = [windows[0]]
+  for i = 1; i < windows.length(); i = i + 1 {
+    let (ws, we) = windows[i]
+    let last_idx = merged.length() - 1
+    let (ps, pe) = merged[last_idx]
+    if ws <= pe {
+      let ne = if we > pe { we } else { pe }
+      merged[last_idx] = (ps, ne)
+    } else {
+      merged.push((ws, we))
+    }
+  }
+  merged
+}
+
+///|
+fn Scanner::scan_rule_in_window(
+  self : Scanner,
+  rule : @rules.CompiledRule,
+  re : @regexp.Regexp,
+  content : String,
+  file : String,
+  line_starts : Array[Int32],
+  win_start : Int32,
+  win_end : Int32,
+  findings : Array[Finding],
+) -> Unit {
+  let mut cursor = win_start
+  while cursor < win_end {
+    let view = content[cursor:win_end]
+    let m = re.execute(view)
+    if !m.matched() {
+      break
+    }
+    let before_len = m.before().length()
+    let full_view = match m.get(0) {
+      Some(sv) => sv
+      None => break
+    }
+    let mut full_match_str = full_view.to_owned()
+    let match_len = full_match_str.length()
+    let match_start = cursor + before_len
+    let match_end = match_start + match_len
+    // Advance cursor safely even on zero-length matches
+    cursor = if match_len > 0 { match_end } else { match_start + 1 }
+    if match_len == 0 {
+      continue
+    }
+    // Extract secret slice with exact capture-group offset
+    let mut secret_str = full_match_str
+    let mut sec_start = match_start
+    let mut sec_end = match_end
+    if rule.def.secret_group > 0 {
+      match m.get(rule.def.secret_group) {
+        Some(gsv) => {
+          let gstr = gsv.to_owned()
+          if gstr.length() > 0 {
+            secret_str = gstr
+            let rel = gsv.start_offset() - full_view.start_offset()
+            if rel >= 0 && rel + gsv.length() <= match_len {
+              sec_start = match_start + rel
+              sec_end = sec_start + gsv.length()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    // Extend full PEM/PGP private key block span so key bodies are never leaked
+    if rule.def.span_mode == PemBlock {
+      let extended_end = extend_pem_block(
+        content, sec_start, sec_end, secret_str,
+      )
+      if extended_end > sec_end {
+        sec_end = extended_end
+        secret_str = slice_string(content, sec_start, sec_end)
+        full_match_str = secret_str
+        if extended_end > cursor {
+          cursor = extended_end
+        }
+      }
+    }
+    // Stage 3: Entropy & placeholder suppression
+    let ent = @entropy.shannon_entropy(secret_str)
+    if self.options.check_entropy &&
+      rule.def.entropy > 0.0 &&
+      ent < rule.def.entropy {
+      continue
+    }
+    if self.options.filter_placeholders &&
+      rule.def.category != PrivateKey &&
+      rule.def.category != Pii &&
+      @entropy.is_likely_placeholder(secret_str) {
+      continue
+    }
+    let (line, column) = offset_to_line_col(line_starts, sec_start)
+    let (end_line, end_column) = offset_to_line_col(line_starts, sec_end)
+    let line_text = extract_line(content, line_starts, line)
+    // Stage 4: Global & rule-scoped allowlists
+    if self.options.apply_allowlists {
+      if is_finding_allowlisted(
+          self.ruleset.global_allowlists,
+          file,
+          secret_str,
+          full_match_str,
+          line_text,
+        ) {
+        continue
+      }
+      if is_finding_allowlisted(
+          rule.allowlists,
+          file,
+          secret_str,
+          full_match_str,
+          line_text,
+        ) {
+        continue
+      }
+    }
+    let fingerprint = compute_fingerprint(file, rule.def.id, line, secret_str)
+    findings.push({
+      rule_id: rule.def.id,
+      description: rule.def.description,
+      severity: rule.def.severity,
+      category: rule.def.category,
+      file,
+      line,
+      column,
+      end_line,
+      end_column,
+      start_offset: sec_start,
+      end_offset: sec_end,
+      secret: secret_str,
+      matched: full_match_str,
+      line_text,
+      entropy: ent,
+      fingerprint,
+    })
+  }
+}
+
+///|
 /// Scan `content` and return all verified findings sorted by source position.
 pub fn Scanner::scan(
   self : Scanner,
   content : String,
   file~ : String = "<memory>",
 ) -> Array[Finding] {
-  if content.length() == 0 {
-    return []
-  }
   if self.options.apply_allowlists &&
     is_path_allowlisted(self.ruleset.global_allowlists, file) {
     return []
   }
-  // Stage 1: O(n) Aho-Corasick keyword pre-filtering
-  let rule_count = self.ruleset.rules.length()
-  let candidate_flags : FixedArray[Bool] = FixedArray::make(rule_count, false)
-  let candidate_rules : Array[Int32] = []
-  for r_idx in self.always_run_rules {
-    if !candidate_flags[r_idx] {
-      candidate_flags[r_idx] = true
-      candidate_rules.push(r_idx)
-    }
-  }
-  let hit_kw_ids = self.ac.find_matched_ids(content)
-  for kw_id in hit_kw_ids {
-    for r_idx in self.keyword_to_rules[kw_id] {
-      if !candidate_flags[r_idx] {
-        candidate_flags[r_idx] = true
-        candidate_rules.push(r_idx)
-      }
-    }
-  }
-  if candidate_rules.length() == 0 {
-    return []
-  }
-  let line_starts = build_line_starts(content)
   let findings : Array[Finding] = []
-  let content_len = content.length()
-  // Stage 2–4: Linear-time regex extraction, entropy check, placeholder & allowlist filtering
-  for r_idx in candidate_rules {
+  // Path-only rules (e.g. Gitleaks `pkcs12-file`)
+  for r_idx in self.path_only_rules {
     let rule = self.ruleset.rules[r_idx]
-    let mut cursor = 0
-    while cursor < content_len {
-      let view = content[cursor:]
-      let m = rule.regex.execute(view)
-      if !m.matched() {
-        break
+    match rule.path_regex {
+      Some(pr) =>
+        if pr.execute(file[:]).matched() {
+          let blocked = self.options.apply_allowlists &&
+            (
+              is_finding_allowlisted(
+                self.ruleset.global_allowlists,
+                file,
+                file,
+                file,
+                file,
+              ) ||
+              is_finding_allowlisted(rule.allowlists, file, file, file, file)
+            )
+          if !blocked {
+            findings.push({
+              rule_id: rule.def.id,
+              description: rule.def.description,
+              severity: rule.def.severity,
+              category: rule.def.category,
+              file,
+              line: 1,
+              column: 1,
+              end_line: 1,
+              end_column: 1,
+              start_offset: 0,
+              end_offset: 0,
+              secret: file,
+              matched: file,
+              line_text: file,
+              entropy: 0.0,
+              fingerprint: compute_fingerprint(file, rule.def.id, 1, file),
+            })
+          }
+        }
+      None => ()
+    }
+  }
+  let content_len = content.length()
+  if content_len == 0 {
+    return findings
+  }
+  let rule_count = self.ruleset.rules.length()
+  if !self.options.use_ac_prefilter {
+    // Ablation mode: bypass AC and run every regex rule over full content
+    let line_starts = build_line_starts(content)
+    for r_idx = 0; r_idx < rule_count; r_idx = r_idx + 1 {
+      let rule = self.ruleset.rules[r_idx]
+      match rule.path_regex {
+        Some(pr) => if !pr.execute(file[:]).matched() { continue }
+        None => ()
       }
-      let before_len = m.before().length()
-      let full_match_str = match m.get(0) {
-        Some(sv) => sv.to_owned()
-        None => break
+      match rule.regex {
+        Some(re) =>
+          self.scan_rule_in_window(
+            rule, re, content, file, line_starts, 0, content_len, findings,
+          )
+        None => ()
       }
-      let match_len = full_match_str.length()
-      let match_start = cursor + before_len
-      let match_end = match_start + match_len
-      // Advance cursor safely even on zero-length matches
-      cursor = if match_len > 0 { match_end } else { match_start + 1 }
-      if match_len == 0 {
-        continue
+    }
+  } else {
+    // Stage 1: O(n) flat-DFA Aho-Corasick keyword positioning
+    let ac_matches = self.ac.find_all(content)
+    if ac_matches.length() == 0 && self.always_run_rules.length() == 0 {
+      return findings
+    }
+    let line_starts = build_line_starts(content)
+    // Run keyword-less rules over full content
+    for r_idx in self.always_run_rules {
+      let rule = self.ruleset.rules[r_idx]
+      match rule.path_regex {
+        Some(pr) => if !pr.execute(file[:]).matched() { continue }
+        None => ()
       }
-      // Extract secret slice (capture group if secret_group > 0)
-      let mut secret_str = full_match_str
-      let mut sec_start = match_start
-      let mut sec_end = match_end
-      if rule.def.secret_group > 0 {
-        match m.get(rule.def.secret_group) {
-          Some(gsv) => {
-            let gstr = gsv.to_owned()
-            if gstr.length() > 0 {
-              secret_str = gstr
-              let rel = index_of_substring(full_match_str, gstr)
-              if rel >= 0 {
-                sec_start = match_start + rel
-                sec_end = sec_start + gstr.length()
-              }
+      match rule.regex {
+        Some(re) =>
+          self.scan_rule_in_window(
+            rule, re, content, file, line_starts, 0, content_len, findings,
+          )
+        None => ()
+      }
+    }
+    // Build compact merged local windows per matched rule
+    if ac_matches.length() > 0 {
+      let rule_slot : FixedArray[Int32] = FixedArray::make(rule_count, -1)
+      let active_rules : Array[Int32] = []
+      let active_windows : Array[Array[(Int32, Int32)]] = []
+      let window_radius = 512
+      let line_snap_limit = 1024
+      for hit in ac_matches {
+        let (row_start, row_end) = line_bounds_for_offset(
+          content_len,
+          line_starts,
+          hit.start,
+        )
+        let mut w_start = if hit.start > window_radius {
+          hit.start - window_radius
+        } else {
+          0
+        }
+        let mut w_end = if hit.end + window_radius < content_len {
+          hit.end + window_radius
+        } else {
+          content_len
+        }
+        if row_start < w_start && hit.start - row_start <= line_snap_limit {
+          w_start = row_start
+        }
+        if row_end > w_end && row_end - hit.end <= line_snap_limit {
+          w_end = row_end
+        }
+        w_start = align_start(content, w_start)
+        w_end = align_end(content, w_end)
+        for r_idx in self.keyword_to_rules[hit.pattern_id] {
+          let mut slot = rule_slot[r_idx]
+          if slot < 0 {
+            slot = active_rules.length()
+            rule_slot[r_idx] = slot
+            active_rules.push(r_idx)
+            active_windows.push([])
+          }
+          append_window(active_windows[slot], w_start, w_end)
+        }
+      }
+      // Stage 2-4: Run regex only within merged local windows around AC hits
+      for idx = 0; idx < active_rules.length(); idx = idx + 1 {
+        let r_idx = active_rules[idx]
+        let rule = self.ruleset.rules[r_idx]
+        match rule.path_regex {
+          Some(pr) => if !pr.execute(file[:]).matched() { continue }
+          None => ()
+        }
+        match rule.regex {
+          Some(re) => {
+            let windows = merge_windows(active_windows[idx])
+            for w in windows {
+              self.scan_rule_in_window(
+                rule,
+                re,
+                content,
+                file,
+                line_starts,
+                w.0,
+                w.1,
+                findings,
+              )
             }
           }
           None => ()
         }
       }
-      // Stage 3: Entropy & placeholder suppression
-      let ent = @entropy.shannon_entropy(secret_str)
-      if self.options.check_entropy &&
-        rule.def.entropy > 0.0 &&
-        ent < rule.def.entropy {
-        continue
-      }
-      if self.options.filter_placeholders &&
-        rule.def.category != PrivateKey &&
-        rule.def.category != Pii &&
-        @entropy.is_likely_placeholder(secret_str) {
-        continue
-      }
-      let (line, column) = offset_to_line_col(line_starts, sec_start)
-      let (end_line, end_column) = offset_to_line_col(line_starts, sec_end)
-      let line_text = extract_line(content, line_starts, line)
-      // Stage 4: Global & rule-scoped allowlists
-      if self.options.apply_allowlists {
-        if is_finding_allowlisted(
-            self.ruleset.global_allowlists,
-            file,
-            secret_str,
-            full_match_str,
-            line_text,
-          ) {
-          continue
-        }
-        if is_finding_allowlisted(
-            rule.allowlists,
-            file,
-            secret_str,
-            full_match_str,
-            line_text,
-          ) {
-          continue
-        }
-      }
-      let fingerprint = compute_fingerprint(file, rule.def.id, line, secret_str)
-      findings.push({
-        rule_id: rule.def.id,
-        description: rule.def.description,
-        severity: rule.def.severity,
-        category: rule.def.category,
-        file,
-        line,
-        column,
-        end_line,
-        end_column,
-        start_offset: sec_start,
-        end_offset: sec_end,
-        secret: secret_str,
-        matched: full_match_str,
-        line_text,
-        entropy: ent,
-        fingerprint,
-      })
     }
   }
-  sort_findings(findings)
+  findings.sort_by(compare_findings)
   if self.options.deduplicate_overlaps {
     deduplicate_overlapping(findings)
   } else {

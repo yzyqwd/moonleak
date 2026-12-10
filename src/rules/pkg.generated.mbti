@@ -37,8 +37,15 @@ pub(all) struct Allowlist {
   regexes : Array[String]
   stopwords : Array[String]
   regex_target : AllowlistTarget
+  condition : AllowlistCondition
 }
 pub fn Allowlist::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AllowlistCondition {
+  Or
+  And
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum AllowlistTarget {
@@ -53,11 +60,13 @@ pub struct CompiledAllowlist {
   content_regexes : Array[@regexp.Regexp]
   stopwords : Array[String]
   regex_target : AllowlistTarget
+  condition : AllowlistCondition
 }
 
 pub struct CompiledRule {
   def : RuleDef
-  regex : @regexp.Regexp
+  regex : @regexp.Regexp?
+  path_regex : @regexp.Regexp?
   allowlists : Array[CompiledAllowlist]
 }
 
@@ -87,11 +96,13 @@ pub(all) struct RuleDef {
   id : String
   description : String
   regex : String
+  path : String
   keywords : Array[String]
   entropy : Double
   secret_group : Int32
   severity : Severity
   category : RuleCategory
+  span_mode : SpanMode
   tags : Array[String]
   allowlists : Array[Allowlist]
 }
@@ -112,6 +123,12 @@ pub(all) enum Severity {
 }
 pub fn Severity::as_str(Self) -> String
 pub fn Severity::sarif_level(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpanMode {
+  Match
+  PemBlock
+}
 
 // Type aliases
 
