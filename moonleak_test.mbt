@@ -109,3 +109,67 @@ test "engine respects ScanOptions use_ac_prefilter ablation toggle" {
   assert_eq(f_on[0].start_offset, f_off[0].start_offset)
   assert_eq(f_on[0].end_offset, f_off[0].end_offset)
 }
+
+///|
+test "engine end-to-end URL-encoded nested secret redact and lossless restore" {
+  let engine = @moonleak.Engine::default()
+  let enc = "sk%2Dproj%2D" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let raw = "GET https://api.acme.io/debug?token=" + enc + "&env=prod"
+  let (redacted, vault) = engine.redact(raw, file="nginx.log")
+  assert_false(redacted.contains(enc))
+  assert_true(redacted.contains("{{MOONLEAK_OPENAI_API_KEY_1}}"))
+  assert_eq(vault.restore(redacted), raw)
+}
+
+///|
+test "engine end-to-end Base64 nested secret redact and streaming LLM restore" {
+  let engine = @moonleak.Engine::default()
+  // Base64 of `AKIA` + `4X9K2M7Q8V3N6P5R` -> split to avoid raw literal patterns
+  let b64_aws = "QUtJ" + "QTRYOU" + "syTTdROFYzTjZQNVI="
+  let raw = "k8s_secret: " + b64_aws + "\nstatus: failed"
+  let (redacted, vault) = engine.redact(raw, file="k8s.yaml")
+  assert_false(redacted.contains(b64_aws))
+  assert_true(redacted.contains("{{MOONLEAK_AWS_ACCESS_KEY_ID_1}}"))
+  let sr = vault.stream_restorer()
+  let restored = sr.push("Check secret {{MOON") +
+    sr.push("LEAK_AWS_ACCESS_KEY_ID_1}} now!") +
+    sr.finish()
+  assert_eq(restored, "Check secret " + b64_aws + " now!")
+  assert_eq(vault.restore(redacted), raw)
+}
+
+///|
+test "engine redact_with_policy applies mixed category and rule policies" {
+  let engine = @moonleak.Engine::default(include_pii=true)
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let raw = "Email alice@acme.io Key=" + key
+  let by_cat : Map[@rules.RuleCategory, @vault.RedactStrategy] = Map([])
+  by_cat.set(@rules.Ai, @vault.Mask)
+  let policy : @vault.RedactPolicy = {
+    default_strategy: @vault.Placeholder,
+    by_category: by_cat,
+    by_rule: Map([]),
+  }
+  let (redacted, vault) = engine.redact_with_policy(raw, policy)
+  assert_true(redacted.contains("{{MOONLEAK_PII_EMAIL_1}}"))
+  assert_true(redacted.contains("[REDACTED:openai-api-key]"))
+  assert_eq(
+    vault.restore(redacted),
+    "Email alice@acme.io Key=[REDACTED:openai-api-key]",
+  )
+}
+
+///|
+test "engine strict structural validation rejects fake github token and keeps valid token" {
+  let p = "9Xm2kPq7vL4nR8wT1zB5cY3fH6jD0s"
+  let valid_gh = "ghp_" + p + @scanner.github_token_crc32_suffix(p)
+  let fake_gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let opts : @scanner.ScanOptions = {
+    ..@scanner.ScanOptions::default(),
+    reject_invalid_structure: true,
+  }
+  let engine = @moonleak.Engine::default(options=opts)
+  let findings = engine.scan("A=" + valid_gh + "\nB=" + fake_gh)
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].secret, valid_gh)
+}

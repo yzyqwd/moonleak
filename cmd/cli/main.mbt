@@ -5,10 +5,10 @@ fn print_usage() -> Unit {
     #|
     #|Usage:
     #|  moonleak scan <path> [options]      Scan a file or directory recursively
-    #|  moonleak diff <diff-file> [options] Scan a Git Unified Diff (added lines only)
-    #|  moonleak redact <file> [options]    Redact secrets/PII with optional vault export
-    #|  moonleak restore <file> --vault <vault.json> [--output <file>]
-    #|                                      Restore placeholders using a saved vault
+    #|  moonleak diff [diff-file|-] [opts]  Scan a Git Unified Diff (file or stdin)
+    #|  moonleak redact [file|-] [options]  Redact secrets/PII (file or stdin)
+    #|  moonleak restore [file|-] --vault <vault.json> [--output <file>]
+    #|                                      Restore placeholders (file or stdin)
     #|  moonleak rules [options]            List active detection rules
     #|  moonleak demo                       Run built-in scan & reversible redaction demo
     #|  moonleak version                    Show version
@@ -21,6 +21,9 @@ fn print_usage() -> Unit {
     #|  --strategy <placeholder|mask|partial>
     #|                                      Redaction strategy (default: placeholder)
     #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
+    #|  --no-decode                         Disable Base64 / URL nested secret decoding
+    #|  --no-ac                             Disable Aho-Corasick prefilter (benchmark ablation)
+    #|  --strict-verify                     Drop findings failing offline checksum validation
     #|  --no-color                          Disable ANSI colors in text output
     #|  --fail-on-leak                      Exit with code 1 when findings are detected
     #|
@@ -55,7 +58,11 @@ fn io_err_msg(err : @fs.IOError) -> String {
 }
 
 ///|
-fn load_engine(rules_path : String?, include_pii : Bool) -> @moonleak.Engine? {
+fn load_engine(
+  rules_path : String?,
+  include_pii : Bool,
+  options~ : @scanner.ScanOptions = @scanner.ScanOptions::default(),
+) -> @moonleak.Engine? {
   match rules_path {
     Some(p) => {
       let content = @fs.read_file_to_string(p) catch {
@@ -64,7 +71,7 @@ fn load_engine(rules_path : String?, include_pii : Bool) -> @moonleak.Engine? {
           return None
         }
       }
-      Some(@moonleak.Engine::from_toml(content)) catch {
+      Some(@moonleak.Engine::from_toml(content, options~)) catch {
         err => {
           println("Error compiling TOML rules: " + err.message())
           None
@@ -72,12 +79,28 @@ fn load_engine(rules_path : String?, include_pii : Bool) -> @moonleak.Engine? {
       }
     }
     None =>
-      Some(@moonleak.Engine::default(include_pii~)) catch {
+      Some(@moonleak.Engine::default(include_pii~, options~)) catch {
         err => {
           println("Error initializing built-in rules: " + err.message())
           None
         }
       }
+  }
+}
+
+///|
+fn read_text_or_stdin(path_opt : String?) -> (String, String)? {
+  match path_opt {
+    None | Some("-") => Some((read_stdin_to_string(), "<stdin>"))
+    Some(p) => {
+      let content = @fs.read_file_to_string(p) catch {
+        err => {
+          println("Error reading `" + p + "`: " + io_err_msg(err))
+          return None
+        }
+      }
+      Some((content, p))
+    }
   }
 }
 
@@ -180,7 +203,11 @@ fn collect_files(
 }
 
 ///|
-fn write_output(output_path : String?, content : String) -> Bool {
+fn write_output(
+  output_path : String?,
+  content : String,
+  exact~ : Bool = false,
+) -> Bool {
   match output_path {
     Some(p) =>
       try {
@@ -194,7 +221,11 @@ fn write_output(output_path : String?, content : String) -> Bool {
         }
       }
     None => {
-      println(content)
+      if exact {
+        write_stdout_exact(content)
+      } else {
+        println(content)
+      }
       true
     }
   }
@@ -248,6 +279,9 @@ fn run_scan_cmd(args : Array[String]) -> Unit {
   let mut include_pii = false
   let mut color = true
   let mut fail_on_leak = false
+  let mut decode_nested = true
+  let mut use_ac = true
+  let mut strict_verify = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
@@ -269,6 +303,15 @@ fn run_scan_cmd(args : Array[String]) -> Unit {
     } else if a == "--pii" {
       include_pii = true
       i = i + 1
+    } else if a == "--no-decode" {
+      decode_nested = false
+      i = i + 1
+    } else if a == "--no-ac" {
+      use_ac = false
+      i = i + 1
+    } else if a == "--strict-verify" {
+      strict_verify = true
+      i = i + 1
     } else if a == "--no-color" {
       color = false
       i = i + 1
@@ -286,7 +329,13 @@ fn run_scan_cmd(args : Array[String]) -> Unit {
     Some(t) => t
     None => "."
   }
-  let engine = match load_engine(rules_path, include_pii) {
+  let options : @scanner.ScanOptions = {
+    ..@scanner.ScanOptions::default(),
+    use_ac_prefilter: use_ac,
+    decode_nested,
+    reject_invalid_structure: strict_verify,
+  }
+  let engine = match load_engine(rules_path, include_pii, options~) {
     Some(e) => e
     None => @env.exit(2)
   }
@@ -319,6 +368,8 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
   let mut rules_path : String? = None
   let mut include_pii = false
   let mut fail_on_leak = false
+  let mut decode_nested = true
+  let mut strict_verify = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
@@ -337,30 +388,32 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
     } else if a == "--pii" {
       include_pii = true
       i = i + 1
+    } else if a == "--no-decode" {
+      decode_nested = false
+      i = i + 1
+    } else if a == "--strict-verify" {
+      strict_verify = true
+      i = i + 1
     } else if a == "--fail-on-leak" {
       fail_on_leak = true
       i = i + 1
-    } else if !a.has_prefix("-") && diff_path is None {
+    } else if (a == "-" || !a.has_prefix("-")) && diff_path is None {
       diff_path = Some(a)
       i = i + 1
     } else {
       i = i + 1
     }
   }
-  let path = match diff_path {
-    Some(p) => p
-    None => {
-      println("Usage: moonleak diff <diff-file> [--format text|json|sarif]")
-      @env.exit(2)
-    }
+  let (diff_text, _) = match read_text_or_stdin(diff_path) {
+    Some(res) => res
+    None => @env.exit(2)
   }
-  let diff_text = @fs.read_file_to_string(path) catch {
-    err => {
-      println("Error reading diff file `" + path + "`: " + io_err_msg(err))
-      @env.exit(2)
-    }
+  let options : @scanner.ScanOptions = {
+    ..@scanner.ScanOptions::default(),
+    decode_nested,
+    reject_invalid_structure: strict_verify,
   }
-  let engine = match load_engine(rules_path, include_pii) {
+  let engine = match load_engine(rules_path, include_pii, options~) {
     Some(e) => e
     None => @env.exit(2)
   }
@@ -382,6 +435,8 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
   let mut rules_path : String? = None
   let mut strategy : @vault.RedactStrategy = Placeholder
   let mut include_pii = false
+  let mut decode_nested = true
+  let mut strict_verify = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
@@ -406,31 +461,33 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     } else if a == "--pii" {
       include_pii = true
       i = i + 1
-    } else if !a.has_prefix("-") && input_path is None {
+    } else if a == "--no-decode" {
+      decode_nested = false
+      i = i + 1
+    } else if a == "--strict-verify" {
+      strict_verify = true
+      i = i + 1
+    } else if (a == "-" || !a.has_prefix("-")) && input_path is None {
       input_path = Some(a)
       i = i + 1
     } else {
       i = i + 1
     }
   }
-  let path = match input_path {
-    Some(p) => p
-    None => {
-      println("Usage: moonleak redact <file> [--vault vault.json] [--pii]")
-      @env.exit(2)
-    }
+  let (content, label) = match read_text_or_stdin(input_path) {
+    Some(res) => res
+    None => @env.exit(2)
   }
-  let content = @fs.read_file_to_string(path) catch {
-    err => {
-      println("Error reading `" + path + "`: " + io_err_msg(err))
-      @env.exit(2)
-    }
+  let options : @scanner.ScanOptions = {
+    ..@scanner.ScanOptions::default(),
+    decode_nested,
+    reject_invalid_structure: strict_verify,
   }
-  let engine = match load_engine(rules_path, include_pii) {
+  let engine = match load_engine(rules_path, include_pii, options~) {
     Some(e) => e
     None => @env.exit(2)
   }
-  let (redacted, vault) = engine.redact(content, file=path, strategy~)
+  let (redacted, vault) = engine.redact(content, file=label, strategy~)
   match vault_path {
     Some(vp) =>
       @fs.write_string_to_file(vp, vault.to_json_string()) catch {
@@ -441,7 +498,7 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
       }
     None => ()
   }
-  if !write_output(output_path, redacted) {
+  if !write_output(output_path, redacted, exact=true) {
     @env.exit(2)
   }
 }
@@ -460,18 +517,11 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
     } else if a == "--vault" && i + 1 < args.length() {
       vault_path = Some(args[i + 1])
       i = i + 2
-    } else if !a.has_prefix("-") && input_path is None {
+    } else if (a == "-" || !a.has_prefix("-")) && input_path is None {
       input_path = Some(a)
       i = i + 1
     } else {
       i = i + 1
-    }
-  }
-  let in_file = match input_path {
-    Some(p) => p
-    None => {
-      println("Usage: moonleak restore <file> --vault <vault.json>")
-      @env.exit(2)
     }
   }
   let vp = match vault_path {
@@ -493,14 +543,12 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
       @env.exit(2)
     }
   }
-  let redacted = @fs.read_file_to_string(in_file) catch {
-    err => {
-      println("Error reading `" + in_file + "`: " + io_err_msg(err))
-      @env.exit(2)
-    }
+  let (redacted, _) = match read_text_or_stdin(input_path) {
+    Some(res) => res
+    None => @env.exit(2)
   }
   let restored = vault.restore(redacted)
-  if !write_output(output_path, restored) {
+  if !write_output(output_path, restored, exact=true) {
     @env.exit(2)
   }
 }

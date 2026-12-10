@@ -43,3 +43,57 @@ test "sarif 2.1.0 report includes schema, version, driver and physicalLocation" 
   assert_true(sarif.contains("\"primaryLocationLineHash\""))
   assert_false(sarif.contains(secret))
 }
+
+///|
+test "text report displays encoding and verification tags when present" {
+  let payload = "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF"
+  let valid_gh = "ghp_" + payload + @scanner.github_token_crc32_suffix(payload)
+  let findings = @scanner.Scanner::default().scan(
+    "GH=" + valid_gh,
+    file="ci.env",
+  )
+  let txt = @reporter.format_text(findings)
+  assert_true(txt.contains("[verified]"))
+}
+
+///|
+test "text report tags URL-encoded nested findings" {
+  let url = "https://x.io?k=sk%2Dproj%2D" +
+    "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let findings = @scanner.Scanner::default().scan(url, file="req.log")
+  let txt = @reporter.format_text(findings)
+  assert_true(txt.contains("[url-encoded]"))
+}
+
+///|
+test "json report includes encoding and verification fields" {
+  let url = "https://x.io?k=sk%2Dproj%2D" +
+    "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let findings = @scanner.Scanner::default().scan(url, file="req.log")
+  let out = @reporter.format_json(findings)
+  assert_true(@json.valid(out[:]))
+  assert_true(out.contains("\"encoding\": \"url-encoded\""))
+  assert_true(out.contains("\"verification\": \"unchecked\""))
+}
+
+///|
+test "sarif report includes encoding and verification properties" {
+  let payload = "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF"
+  let valid_gh = "ghp_" + payload + @scanner.github_token_crc32_suffix(payload)
+  let findings = @scanner.Scanner::default().scan(
+    "GH=" + valid_gh,
+    file="ci.env",
+  )
+  let sarif = @reporter.format_sarif(findings)
+  assert_true(@json.valid(sarif[:]))
+  assert_true(sarif.contains("\"encoding\": \"plain\""))
+  assert_true(sarif.contains("\"verification\": \"valid\""))
+}
+
+///|
+test "text report tags invalid checksum mismatch for synthetic github token" {
+  let fake_gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let findings = @scanner.Scanner::default().scan("GH=" + fake_gh, file="t.env")
+  let txt = @reporter.format_text(findings)
+  assert_true(txt.contains("[checksum-mismatch]"))
+}

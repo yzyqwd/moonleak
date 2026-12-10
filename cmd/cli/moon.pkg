@@ -7,4 +7,17 @@ import {
   "yzyqwd/moonleak/src/vault",
 }
 
+#cfg(target="native")
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
 pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "stdin_native.c" ],
+  targets: {
+    "stdin_native.mbt": [ "native" ],
+    "stdin_stub.mbt": [ "wasm", "wasm-gc", "js" ],
+  },
+)

@@ -71,8 +71,25 @@ pub fn format_text(
       "\n",
     )
     buf.write_string("   Rule     : " + f.description + "\n")
+    let enc_tag = match f.encoding {
+      Plain => ""
+      Base64 => " [base64]"
+      UrlEncoded => " [url-encoded]"
+    }
+    let ver_tag = match f.verification {
+      Unchecked => ""
+      ValidStructure => " [verified]"
+      InvalidChecksum => " [checksum-mismatch]"
+    }
     buf.write_string(
-      "   Secret   : " + masked + " (entropy=" + round2_str(f.entropy) + ")\n",
+      "   Secret   : " +
+      masked +
+      " (entropy=" +
+      round2_str(f.entropy) +
+      ")" +
+      enc_tag +
+      ver_tag +
+      "\n",
     )
     buf.write_string("   ID       : " + f.fingerprint + "\n")
   }
@@ -109,6 +126,8 @@ pub fn format_json(
     obj.set("end_line", Json::number(f.end_line.to_double()))
     obj.set("end_column", Json::number(f.end_column.to_double()))
     obj.set("entropy", Json::number(f.entropy))
+    obj.set("encoding", Json::string(f.encoding.as_str()))
+    obj.set("verification", Json::string(f.verification.as_str()))
     obj.set("fingerprint", Json::string(f.fingerprint))
     let preview = if redact_secret {
       @vault.partial_mask(f.secret)
@@ -221,6 +240,8 @@ pub fn format_sarif(
     fingerprints.set("primaryLocationLineHash", Json::string(f.fingerprint))
     let props : Map[String, Json] = Map([])
     props.set("entropy", Json::number(f.entropy))
+    props.set("encoding", Json::string(f.encoding.as_str()))
+    props.set("verification", Json::string(f.verification.as_str()))
     props.set("category", Json::string(f.category.as_str()))
     props.set("severity", Json::string(f.severity.as_str()))
     props.set("maskedSecret", Json::string(masked))
