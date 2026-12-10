@@ -10,6 +10,7 @@ fn mk_rule(
   category : RuleCategory,
   tags : Array[String],
   span_mode~ : SpanMode = Match,
+  validator~ : ValidatorKind = None,
 ) -> RuleDef {
   {
     id,
@@ -22,6 +23,7 @@ fn mk_rule(
     severity,
     category,
     span_mode,
+    validator,
     tags,
     allowlists: [],
   }
@@ -226,6 +228,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
       Critical,
       Vcs,
       ["vcs", "github"],
+      validator=GithubCrc32,
     ),
     mk_rule(
       "github-fine-grained-pat",
@@ -440,6 +443,7 @@ pub fn default_config(include_pii~ : Bool = false) -> RulesetConfig {
       Medium,
       Auth,
       ["auth", "jwt"],
+      validator=JwtHeader,
     ),
     mk_rule(
       "http-bearer-token",

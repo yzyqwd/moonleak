@@ -424,6 +424,7 @@ priv struct MutableRule {
   mut severity : Severity
   mut category : RuleCategory
   mut span_mode : SpanMode
+  mut validator : ValidatorKind
   tags : Array[String]
   allowlists : Array[MutableAllowlist]
 }
@@ -441,6 +442,7 @@ fn MutableRule::new() -> MutableRule {
     severity: High,
     category: Generic,
     span_mode: Match,
+    validator: None,
     tags: [],
     allowlists: [],
   }
@@ -463,6 +465,7 @@ fn MutableRule::freeze(self : MutableRule) -> RuleDef {
     severity: self.severity,
     category: self.category,
     span_mode: self.span_mode,
+    validator: self.validator,
     tags: self.tags,
     allowlists: als,
   }
@@ -517,6 +520,15 @@ fn parse_span_mode(s : String) -> SpanMode {
   match to_lower_ascii(s) {
     "pem-block" | "pem_block" | "pemblock" => PemBlock
     _ => Match
+  }
+}
+
+///|
+fn parse_validator_kind(s : String) -> ValidatorKind {
+  match to_lower_ascii(s) {
+    "github-crc32" | "github_crc32" => GithubCrc32
+    "jwt-header" | "jwt_header" => JwtHeader
+    _ => None
   }
 }
 
@@ -667,6 +679,7 @@ pub fn parse_toml(content : String) -> RulesetConfig raise RuleError {
           "category" => r.category = parse_category(cur.read_string())
           "spanMode" | "span_mode" =>
             r.span_mode = parse_span_mode(cur.read_string())
+          "validator" => r.validator = parse_validator_kind(cur.read_string())
           _ => cur.skip_unknown_value()
         }
       }

@@ -29,7 +29,7 @@ pub fn Severity::sarif_level(self : Severity) -> String {
 
 ///|
 /// Logical category of a rule, used for grouping and redaction placeholders.
-#derive(Eq, Debug)
+#derive(Eq, Debug, Hash)
 pub(all) enum RuleCategory {
   Cloud
   Ai
@@ -74,6 +74,15 @@ pub(all) enum AllowlistTarget {
 pub(all) enum AllowlistCondition {
   Or
   And
+}
+
+///|
+/// Optional offline structural / checksum validator attached to a rule.
+#derive(Eq, Debug)
+pub(all) enum ValidatorKind {
+  None
+  GithubCrc32
+  JwtHeader
 }
 
 ///|
@@ -124,6 +133,7 @@ pub(all) struct RuleDef {
   severity : Severity
   category : RuleCategory
   span_mode : SpanMode
+  validator : ValidatorKind
   tags : Array[String]
   allowlists : Array[Allowlist]
 }

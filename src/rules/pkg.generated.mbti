@@ -76,7 +76,7 @@ pub struct CompiledRuleset {
   global_allowlists : Array[CompiledAllowlist]
 }
 
-#derive(Eq, @debug.Debug)
+#derive(Eq, Hash, @debug.Debug)
 pub(all) enum RuleCategory {
   Cloud
   Ai
@@ -103,6 +103,7 @@ pub(all) struct RuleDef {
   severity : Severity
   category : RuleCategory
   span_mode : SpanMode
+  validator : ValidatorKind
   tags : Array[String]
   allowlists : Array[Allowlist]
 }
@@ -128,6 +129,13 @@ pub fn Severity::sarif_level(Self) -> String
 pub(all) enum SpanMode {
   Match
   PemBlock
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ValidatorKind {
+  None
+  GithubCrc32
+  JwtHeader
 }
 
 // Type aliases

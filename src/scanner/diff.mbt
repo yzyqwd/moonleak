@@ -100,6 +100,9 @@ fn Scanner::flush_added_block(
       line_text: f.line_text,
       entropy: f.entropy,
       fingerprint: fixed_fp,
+      encoding: f.encoding,
+      verification: f.verification,
+      decoded_secret: f.decoded_secret,
     })
   }
   added_lines.clear()

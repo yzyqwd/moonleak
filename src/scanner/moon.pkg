@@ -1,4 +1,5 @@
 import {
+  "moonbitlang/core/json",
   "moonbitlang/regexp",
   "moonbitlang/x/crypto",
   "yzyqwd/moonleak/src/ac",

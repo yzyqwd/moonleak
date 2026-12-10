@@ -18,6 +18,9 @@ pub(all) struct Finding {
   line_text : String
   entropy : Double
   fingerprint : String
+  encoding : EncodingKind
+  verification : VerificationStatus
+  decoded_secret : String
 }
 
 ///|
@@ -29,6 +32,9 @@ pub(all) struct ScanOptions {
   apply_allowlists : Bool
   deduplicate_overlaps : Bool
   use_ac_prefilter : Bool
+  decode_nested : Bool
+  verify_structure : Bool
+  reject_invalid_structure : Bool
 }
 
 ///|
@@ -39,6 +45,9 @@ pub fn ScanOptions::default() -> ScanOptions {
     apply_allowlists: true,
     deduplicate_overlaps: true,
     use_ac_prefilter: true,
+    decode_nested: true,
+    verify_structure: true,
+    reject_invalid_structure: false,
   }
 }
 
@@ -779,6 +788,15 @@ fn Scanner::scan_rule_in_window(
         continue
       }
     }
+    // Stage 4b: Optional offline structural / checksum validation
+    let verification = if self.options.verify_structure {
+      run_validator(rule.def.validator, secret_str)
+    } else {
+      Unchecked
+    }
+    if self.options.reject_invalid_structure && verification == InvalidChecksum {
+      continue
+    }
     let fingerprint = compute_fingerprint(file, rule.def.id, line, secret_str)
     findings.push({
       rule_id: rule.def.id,
@@ -797,16 +815,21 @@ fn Scanner::scan_rule_in_window(
       line_text,
       entropy: ent,
       fingerprint,
+      encoding: Plain,
+      verification,
+      decoded_secret: "",
     })
   }
 }
 
 ///|
-/// Scan `content` and return all verified findings sorted by source position.
-pub fn Scanner::scan(
+/// Internal single-layer plain text scan (used both for primary scanning and
+/// non-recursive scanning of Base64 / URL decoded inner payloads).
+fn Scanner::scan_plain(
   self : Scanner,
   content : String,
   file~ : String = "<memory>",
+  include_path_only~ : Bool = true,
 ) -> Array[Finding] {
   if self.options.apply_allowlists &&
     is_path_allowlisted(self.ruleset.global_allowlists, file) {
@@ -814,44 +837,49 @@ pub fn Scanner::scan(
   }
   let findings : Array[Finding] = []
   // Path-only rules (e.g. Gitleaks `pkcs12-file`)
-  for r_idx in self.path_only_rules {
-    let rule = self.ruleset.rules[r_idx]
-    match rule.path_regex {
-      Some(pr) =>
-        if pr.execute(file[:]).matched() {
-          let blocked = self.options.apply_allowlists &&
-            (
-              is_finding_allowlisted(
-                self.ruleset.global_allowlists,
+  if include_path_only {
+    for r_idx in self.path_only_rules {
+      let rule = self.ruleset.rules[r_idx]
+      match rule.path_regex {
+        Some(pr) =>
+          if pr.execute(file[:]).matched() {
+            let blocked = self.options.apply_allowlists &&
+              (
+                is_finding_allowlisted(
+                  self.ruleset.global_allowlists,
+                  file,
+                  file,
+                  file,
+                  file,
+                ) ||
+                is_finding_allowlisted(rule.allowlists, file, file, file, file)
+              )
+            if !blocked {
+              findings.push({
+                rule_id: rule.def.id,
+                description: rule.def.description,
+                severity: rule.def.severity,
+                category: rule.def.category,
                 file,
-                file,
-                file,
-                file,
-              ) ||
-              is_finding_allowlisted(rule.allowlists, file, file, file, file)
-            )
-          if !blocked {
-            findings.push({
-              rule_id: rule.def.id,
-              description: rule.def.description,
-              severity: rule.def.severity,
-              category: rule.def.category,
-              file,
-              line: 1,
-              column: 1,
-              end_line: 1,
-              end_column: 1,
-              start_offset: 0,
-              end_offset: 0,
-              secret: file,
-              matched: file,
-              line_text: file,
-              entropy: 0.0,
-              fingerprint: compute_fingerprint(file, rule.def.id, 1, file),
-            })
+                line: 1,
+                column: 1,
+                end_line: 1,
+                end_column: 1,
+                start_offset: 0,
+                end_offset: 0,
+                secret: file,
+                matched: file,
+                line_text: file,
+                entropy: 0.0,
+                fingerprint: compute_fingerprint(file, rule.def.id, 1, file),
+                encoding: Plain,
+                verification: Unchecked,
+                decoded_secret: "",
+              })
+            }
           }
-        }
-      None => ()
+        None => ()
+      }
     }
   }
   let content_len = content.length()
@@ -974,5 +1002,39 @@ pub fn Scanner::scan(
     deduplicate_overlapping(findings)
   } else {
     findings
+  }
+}
+
+///|
+/// Scan `content` and return all verified findings sorted by source position,
+/// including optional Base64 and URL-encoded nested secret detection.
+pub fn Scanner::scan(
+  self : Scanner,
+  content : String,
+  file~ : String = "<memory>",
+) -> Array[Finding] {
+  let plain = self.scan_plain(content, file~, include_path_only=true)
+  if !self.options.decode_nested || content.length() < 16 {
+    return plain
+  }
+  if self.options.apply_allowlists &&
+    is_path_allowlisted(self.ruleset.global_allowlists, file) {
+    return plain
+  }
+  let nested : Array[Finding] = []
+  let line_starts_cache : Array[Array[Int32]] = []
+  self.scan_url_encoded(content, file, line_starts_cache, plain, nested)
+  self.scan_base64_encoded(content, file, line_starts_cache, plain, nested)
+  if nested.length() == 0 {
+    return plain
+  }
+  for f in nested {
+    plain.push(f)
+  }
+  plain.sort_by(compare_findings)
+  if self.options.deduplicate_overlaps {
+    deduplicate_overlapping(plain)
+  } else {
+    plain
   }
 }

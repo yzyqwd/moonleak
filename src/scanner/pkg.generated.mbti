@@ -7,10 +7,23 @@ import {
 }
 
 // Values
+pub fn github_token_crc32_suffix(String) -> String
+
+pub fn verify_github_crc32(String) -> VerificationStatus
+
+pub fn verify_jwt_header(String) -> VerificationStatus
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum EncodingKind {
+  Plain
+  Base64
+  UrlEncoded
+}
+pub fn EncodingKind::as_str(Self) -> String
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Finding {
   rule_id : String
@@ -29,6 +42,9 @@ pub(all) struct Finding {
   line_text : String
   entropy : Double
   fingerprint : String
+  encoding : EncodingKind
+  verification : VerificationStatus
+  decoded_secret : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -38,6 +54,9 @@ pub(all) struct ScanOptions {
   apply_allowlists : Bool
   deduplicate_overlaps : Bool
   use_ac_prefilter : Bool
+  decode_nested : Bool
+  verify_structure : Bool
+  reject_invalid_structure : Bool
 }
 pub fn ScanOptions::default() -> Self
 
@@ -49,6 +68,14 @@ pub fn Scanner::new(@rules.CompiledRuleset, options? : ScanOptions) -> Self
 pub fn Scanner::ruleset(Self) -> @rules.CompiledRuleset
 pub fn Scanner::scan(Self, String, file? : String) -> Array[Finding]
 pub fn Scanner::scan_diff(Self, String) -> Array[Finding]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VerificationStatus {
+  Unchecked
+  ValidStructure
+  InvalidChecksum
+}
+pub fn VerificationStatus::as_str(Self) -> String
 
 // Type aliases
 
