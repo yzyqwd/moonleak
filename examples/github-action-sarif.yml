@@ -1,0 +1,54 @@
+# Example GitHub Actions workflow: Scan repository & PR diffs with MoonLeak
+# and upload OASIS SARIF 2.1.0 findings to GitHub Code Scanning.
+#
+# Copy this file to `.github/workflows/moonleak.yml` in your repository.
+name: MoonLeak Secret Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  secret-scan:
+    name: MoonLeak Secret & SARIF Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build MoonLeak Native CLI (release)
+        run: |
+          git clone --depth 1 https://github.com/yzyqwd/moonleak.git /tmp/moonleak
+          cd /tmp/moonleak
+          moon update
+          moon build --target native --release cmd/cli
+          echo "/tmp/moonleak/_build/native/release/build/cmd/cli" >> "$GITHUB_PATH"
+
+      - name: Scan Pull Request diff (added lines only)
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff "origin/${{ github.base_ref }}...HEAD" \
+            | cli diff - --no-color --fail-on-leak
+
+      - name: Full repository scan with SARIF 2.1.0 export
+        run: |
+          cli scan . --format sarif --output moonleak.sarif --no-color --fail-on-leak
+
+      - name: Upload SARIF report to GitHub Code Scanning
+        if: always() && hashFiles('moonleak.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: moonleak.sarif

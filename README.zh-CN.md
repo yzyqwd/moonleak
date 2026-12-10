@@ -17,12 +17,12 @@
 2. **向大模型发送日志/代码前的隐私暴露**：直接把报错日志、配置文件粘贴给 LLM 会泄露真实密钥与用户 PII，手动打码又耗时且难以还原。
 
 **MoonLeak** 用同一套**零外部依赖的纯 MoonBit 内核**解决上述两大痛点：
-- **Aho-Corasick 多模式预过滤自动机**：$O(n)$ 关键词预筛选，快速跳过 95%+ 无关文本，避免无效正则开销。
-- **兼容 Gitleaks TOML 规则语法**：原生解析并编译 Gitleaks 风格 TOML 规则、熵值阈值与 Allowlist 白名单，拒绝简陋硬编码。
-- **香农信息熵（Shannon Entropy）与上下文评分**：有效过滤低熵占位符与测试假密钥，显著降低误报率。
-- **AI 双向可逆脱敏引擎（`redact` / `restore`）**：发送给 LLM 前自动替换为语义化占位符（如 `{{MOONLEAK_OPENAI_KEY_1}}`），收到回复后无损还原。
-- **SARIF 2.1.0 与单文件 Native CLI**：支持目录扫描、Git Unified Diff 增量扫描与 GitHub Code Scanning 告警接入。
-- **浏览器端零上传 WASM 本地脱敏 Playground**：编译为 KB 级 WASM，打开网页 3 秒即可在本地完成“发给 AI 前的零上传脱敏”。
+- **扁平 DFA Aho-Corasick 多模式预过滤**：$O(1)$/字符 ASCII-128 转移表 + 局部窗口正则匹配，端到端较无预过滤扫描实测提速 **70×–106×**。
+- **100% 兼容官方 Gitleaks TOML 规则**：内置零依赖解析器与 RE2 预处理器，官方 `gitleaks.toml` **222 / 222 条规则零修改全量编译**，支持 `AND`/`OR` Allowlist、纯 `path` 规则及默认捕获组对齐。
+- **香农信息熵、离线结构校验与嵌套编码解码**：内置 GitHub IEEE CRC32 校验和与 JWT Header 离线结构校验、Base64 / Base64URL / URL `%XX` 嵌套密文解码，以及 `${VAR}` / `{{...}}` 模板占位符误报抑制。
+- **安全加固的 AI 双向可逆脱敏（`redact` / `restore` / `StreamRestorer`）**：发送给 LLM 前自动替换为语义化占位符（如 `{{MOONLEAK_OPENAI_API_KEY_1}}`），支持任意分片 SSE 真流式还原；对 LLM 常见轻微格式漂移（内侧空格、大小写变化如 `{{ moonleak_... }}`）自动宽容还原，同时对损坏/未知 ID 严守 Fail-Open 绝不乱猜并发出 `stderr` 残留告警；CLI 支持环境变量口令静态加密 Vault（`MOONLEAK_VAULT_KEY`，PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256）、`0600` 权限落盘及 `--delete-vault` 用后即焚。
+- **SARIF 2.1.0 与单文件 Native CLI**：支持目录扫描、Git Unified Diff `stdin` 管道增量扫描、pre-commit 钩子与 GitHub Code Scanning 告警接入。
+- **浏览器端零上传 WASM 本地脱敏 Playground**：编译为 **126.2 KB gzip-9** 的 `wasm-gc` 模块（0 外部网络请求），打开网页即可在本地完成流式脱敏与还原。
 
 ---
 
@@ -66,8 +66,9 @@ moonleak/
 │   └── wasm/               # WASM 导出桥接层
 ├── web/playground/         # 浏览器零上传本地脱敏 Playground
 ├── rules/                  # 内置 Gitleaks 兼容 TOML 规则集
-├── tests/fixtures/         # 单元测试、快照测试与 Gitleaks 对拍样例
-├── bench/                  # 吞吐量（MB/s）与 WASM 体积（KB）基准测试
+├── examples/               # 开箱即用的 GitHub Action SARIF 与 Git pre-commit 钩子
+├── tests/fixtures/         # 240 样本分类 Gitleaks 对拍评测套件
+├── bench/                  # 可复现同机吞吐（MB/s）、消融与 WASM 体积基准套件
 └── docs/                   # 项目申报书、架构与设计文档
 ```
 
@@ -84,17 +85,20 @@ moon run cmd/cli -- demo
 # 扫描代码目录并生成 SARIF 2.1.0 报告（可直接接入 GitHub Security）
 moon run cmd/cli -- scan . --format sarif --output results.sarif
 
-# 扫描 Git 暂存区新增行（零外部依赖解析 Unified Diff）
-git diff --cached > staged.diff
-moon run cmd/cli -- diff staged.diff --fail-on-leak
+# 通过 stdin 管道直接扫描 Git 暂存区新增行（零外部依赖解析 Unified Diff）
+git diff --cached | moon run cmd/cli -- diff - --fail-on-leak
 
-# 发给大模型前脱敏并导出 Vault，拿到回复后无损还原
-moon run cmd/cli -- redact incident.log --pii --vault vault.json --output sanitized.log
-moon run cmd/cli -- restore llm_reply.txt --vault vault.json
+# 使用环境变量口令静态加密保存 Vault（PBKDF2 + ChaCha20 + HMAC-SHA256，0600 权限），
+# 收到 LLM 回复后无损还原并自动用后即焚
+export MOONLEAK_VAULT_KEY="your-local-session-passphrase"
+moon run cmd/cli -- redact incident.log --pii --vault session.vault.json --output sanitized.log
+moon run cmd/cli -- restore llm_reply.txt --vault session.vault.json --delete-vault
 
 # 查看内置规则列表（40 条凭证规则 + 4 条可选 PII 规则）
 moon run cmd/cli -- rules --pii
 ```
+
+> 开箱即用的 CI 与 Git 钩子模板见 [`examples/github-action-sarif.yml`](examples/github-action-sarif.yml) 与 [`examples/pre-commit-hook.sh`](examples/pre-commit-hook.sh)。
 
 ### MoonBit 库调用
 
@@ -113,29 +117,43 @@ let restored = vault.restore(llm_reply)
 
 ---
 
-## 性能基准与对拍计划
+## 性能基准与对拍实测
 
-> 完整可复现基准测试脚本与 Gitleaks 公开测试集对拍数据将在 M6–M8 里程碑实测并公布于 [`bench/`](bench/)。
+> 完整可复现脚本位于 [`bench/run_bench.py`](bench/run_bench.py) 与 [`tests/fixtures/parity_suite.py`](tests/fixtures/parity_suite.py)。测试环境：Windows 11 (`x86_64`)，MoonBit `v1.0.0-rc2`（`--release`）对比 Gitleaks `v8.30.1`（`dir --no-banner`），每项 1 次预热 + 5 次正式计时取中位数（CLI 端到端总耗时，含冷启动与规则编译）。
 
-| 指标 | MoonLeak（实测 / 目标） | Gitleaks（对比基线） |
+### 端到端扫描吞吐对比（同机对比 Gitleaks v8.30.1）
+
+| 测试语料 | 体积 | MoonLeak（默认 40 规则） | MoonLeak（`--no-decode`） | MoonLeak（官方 222 规则 `gitleaks.toml`） | Gitleaks v8.30.1（222 规则） |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `clean_10mb`（0 密钥） | 10.09 MB | **85.5 ms（118.0 MB/s）** | **58.3 ms（173.1 MB/s）** | **108.7 ms（92.9 MB/s）** | 406.9 ms（24.8 MB/s） |
+| `mixed_5mb`（20 密钥） | 5.05 MB | **71.6 ms（70.4 MB/s）** | **56.5 ms（89.3 MB/s）** | **166.9 ms（30.2 MB/s）** | 372.8 ms（13.5 MB/s） |
+| `dirty_1mb`（50 密钥） | 1.01 MB | **57.1 ms（17.7 MB/s）** | **53.9 ms（18.7 MB/s）** | **258.9 ms（3.9 MB/s）** | 372.5 ms（2.7 MB/s） |
+| `repo_200files`（200 文件） | 0.91 MB | **126.8 ms（7.2 MB/s）** | **95.3 ms（9.5 MB/s）** | **277.5 ms（3.3 MB/s）** | 320.7 ms（2.8 MB/s） |
+
+### 准确率对拍、AC 消融与 Wasm-GC 内核指标
+
+| 指标 | MoonLeak（实测） | Gitleaks v8.30.1（同机实测） |
 | :--- | :--- | :--- |
-| 扫描吞吐量（MB/s） | *CLI 端到端实测：161.6 MB/s 干净日志 · 24.4 MB/s 1MB 脏日志（M8 补全同机对照）* | *M8 同机实测* |
-| 核心 WASM 体积（gzip-9） | **125.8 KB**（原始 `333.7 KB`，`wasm-gc`，含 44 规则 + 嵌套解码 + 流式还原） | 不支持 WASM |
 | 官方 `gitleaks.toml` 编译兼容 | **222 / 222（100%）** 零修改编译通过 | 基准参考 |
-| Gitleaks 公开样例召回率 | *目标 >= 95%（M6）* | 基准参考 |
+| 240 样本对拍（内置 40 规则） | **召回率 100.00%**（`120/120`）· **误报率 0.00%**（`0/120`）· **F1 100.00%** | — |
+| 240 样本对拍（共享官方 222 规则） | **召回率 76.67%**（`92/120`，10 分类 100% 一致）· **误报率 0.83%**（`1/120`） | 召回率 76.67%（`92/120`）· 误报率 3.33%（`4/120`） |
+| AC 预过滤消融（`256 KB` 干净 / 脏） | **106.7×**（`24.4 ms` vs `2,607 ms`）/ **70.7×**（`38.2 ms` vs `2,703 ms`） | — |
+| 核心 Wasm-GC 体积（`cmd/wasm`） | **126.2 KB gzip-9**（原始 `334.4 KB`，0 非字符串宿主导入） | 不支持 WASM |
+| Wasm-GC 核内热延迟（`100 KB`） | **2.0 ms** 扫描（`46.3 MB/s`）· **2.7 ms** 脱敏 · **0.32 ms** 100-chunk 流式还原 | 不支持 WASM |
+| 双后端自动化测试（`wasm-gc` & `native`） | **227 / 227 全绿**（单测 + 44 规则对拍 + 加密单测 + 确定性属性测试） | — |
 
 ---
 
 ## 开发路线图
 
-- [x] **M1（第 1 周）**：完成纯 MoonBit Aho-Corasick 自动机（`src/ac`）与香农熵引擎（`src/entropy`）
-- [x] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`）、核心扫描器（`src/scanner`）及 44 条内置规则
+- [x] **M1（第 1 周）**：完成纯 MoonBit 扁平 DFA Aho-Corasick 自动机（`src/ac`）与香农熵引擎（`src/entropy`）
+- [x] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`，222/222 官方规则零修改编译）、核心扫描器（`src/scanner`）及 44 条内置规则
 - [x] **M3（第 2 周）**：完成 AI 双向脱敏 Vault（`src/vault`）及 ANSI / JSON / SARIF 2.1.0 报告器（`src/reporter`）
 - [x] **M4（第 2 周）**：完成 Native CLI（`cmd/cli`）、根包 `Engine` 门面、Git Unified Diff 增量扫描与双后端 CI
-- [x] **M5（第 3 周）**：完成 Base64/URL 嵌套解码检测、GitHub CRC32 / JWT 离线结构校验、`RedactPolicy`、`StreamRestorer` 流式还原与 CLI `stdin` 管道
-- [ ] **M6（第 4 周）**：接入 Gitleaks 公开测试样例自动化对拍（200+ 样本），调优召回率与误报率
-- [x] **M7（第 5 周）**：完成浏览器端零上传本地真流式 WASM Playground（`cmd/wasm` + `web/playground`，125.8 KB gzip）
-- [ ] **M8（第 6 周）**：完成与 Gitleaks 同机吞吐量 Benchmark、补齐属性测试（220+ 测）并发布 `v1.0.0`
+- [x] **M5（第 3 周）**：完成 Base64/URL 嵌套解码检测、GitHub CRC32 / JWT 离线结构校验、`RedactPolicy`、`StreamRestorer` 流式还原、CLI `stdin` 管道、Vault 静态加密与 LLM 占位符宽容还原
+- [x] **M6（第 4 周）**：完成 240 样本分类对拍套件（`tests/fixtures/parity_suite.py`），内置规则 100% 召回 / 0% 误报，共享官方 222 规则与 Gitleaks v8.30.1 10 分类 100% 对齐
+- [x] **M7（第 5 周）**：完成浏览器端零上传本地真流式 WASM Playground（`cmd/wasm` + `web/playground`，126.2 KB gzip）并部署至 GitHub Pages
+- [x] **M8（第 6 周）**：完成与 Gitleaks v8.30.1 同机吞吐对比及 AC 消融基准（`bench/`）、确定性属性测试（**227 项测试**）与 GitHub Action / pre-commit 模板（待初审确认后正式打 `v1.0.0` 标签并发布 `mooncakes.io`）
 
 ---
 

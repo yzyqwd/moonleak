@@ -46,7 +46,7 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | :--- | :--- | :--- |
 | **1. `wasm-gc --release` 核心体积** | `rules(44)+scanner+vault`（不含 `reporter`）原始 **226.68 KB**，**`gzip -9` 仅 78.89 KB** | 全局 DCE 自动裁剪 `toml`/`sha256`/`reporter`，远低于 150 KB 目标，**无需拆分子包** |
 | **2. Native 吞吐与 AC 消融** | 干净仓开 AC **94.03 MB/s** vs 关 AC **0.09 MB/s**（**1,044× 加速**）；旧版 1 MB 脏文件因全文重扫正则仅 **0.37 MB/s**（2,734 ms） | **Sprint 1 重构实测**：AC 扁平 ASCII-128 DFA + 局部窗口正则后，1 MB 脏日志（20 密钥）CLI 端到端降至 **41.5 ms（24.4 MB/s，65×+ 端到端加速）**，10 MB 干净日志端到端 **62.4 ms（161.6 MB/s）** |
-| **3. 官方 `gitleaks.toml`（97.7 KB / 222 规则）** | 经 RE2 预处理器增强（中置 `(?i)`、POSIX 字符类、`(?P<name>)`、`\xHH`、`\z`、裸括号转义）与 `path`/`condition` 支持后，**222 / 222（100%）直接编译通过** | 完整复用 Gitleaks 社区规则生态，避免造玩具规则语法 |
+| **3. 官方 `gitleaks.toml`（97.7 KB / 222 规则）** | 经 RE2 预处理器增强（中置 `(?i)`、POSIX 字符类、`(?P<name>)`、`\xHH`、`\z`、裸括号转义）、默认捕获组对齐与上游 `moonbitlang/regexp@0.3.7` `\b` UTF-16 代理对崩溃规避（等长 `\u{FFFD}` 无损替换，0 开销快路径）后，**222 / 222（100%）直接编译且全量执行零崩溃**，240 样本对拍与 Gitleaks v8.30.1 10 分类 100% 对齐 | 完整复用 Gitleaks 社区规则生态，避免造玩具规则语法 |
 
 ---
 
@@ -60,8 +60,8 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | `src/scanner` | AC 定位 + 局部窗口正则扫描、PEM/PGP 整块私钥跨度延伸、`StringView` UTF-16 安全切片、Allowlist（OR/AND）、SHA-256 指纹与 Git Unified Diff 扫描 | 四端通用 |
 | `src/vault` | 可逆脱敏 Vault（`Placeholder` / `Mask` / `Partial`）、碰撞避让与幂等脱敏、JSON 持久化与计数器恢复；Sprint 2 扩展 `RedactPolicy` 与轻量 `StreamRestorer` | 四端通用 |
 | `src/reporter` | ANSI 终端摘要、结构化 JSON 与 OASIS SARIF 2.1.0 报告器（`cmd/wasm` 不引入以保持极小体积） | 四端通用 |
-| `cmd/cli` | Native 单文件 CLI（`scan` / `diff` / `redact` / `restore` / `rules` / `demo`、`.moonleakignore`、`--fail-on-leak`） | Native |
-| `cmd/wasm` & `web/playground` | Sprint 3 交付：≤ 100 KB gzip 离线 `wasm-gc` 桥接与浏览器零上传真流式脱敏 Playground | Wasm-GC + 静态前端 |
+| `cmd/cli` | Native 单文件 CLI（`scan` / `diff` / `redact` / `restore` / `rules` / `demo`、`stdin` 二进制安全管道、Vault `0600` 静态加密 `PBKDF2+ChaCha20+HMAC-SHA256`、`--delete-vault`、`.moonleakignore`、`--fail-on-leak`） | Native |
+| `cmd/wasm` & `web/playground` | Sprint 3 交付：126.2 KB gzip 离线 `wasm-gc` 桥接与浏览器零上传真流式脱敏 Playground（已部署 GitHub Pages） | Wasm-GC + 静态前端 |
 
 ---
 
@@ -72,7 +72,7 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | **Sprint 1（已完成）** | AC 扁平 DFA + 局部窗口正则提速、PEM/PGP 整块脱敏、`StringView` 修复 Emoji 代理对、精确捕获组偏移、`Vault` 反序列化计数器恢复与碰撞避让、官方 `gitleaks.toml` 222/222 100% 编译通过、同步 `rules/default.toml`、44 规则全量正反例单测（**109 项测试**，双后端 CI 全绿） |
 | **Sprint 2（已完成）** | Base64 / URL 二次解码检测与外层无损脱敏还原、GitHub CRC32 & JWT Header 轻量离线结构校验、`RedactPolicy` 三级分类/规则策略、简洁版 `StreamRestorer` 流式还原状态机（支持 `push` / `push_bytes` 跨 UTF-8/UTF-16 切分）、CLI `stdin` 管道与 `--no-decode` / `--no-ac` / `--strict-verify` 开关（**164 项测试**，双后端 CI 全绿） |
 | **Sprint 3（已完成）** | `cmd/wasm`（`wasm-gc` + `use-js-builtin-string` 零宿主导入，实测 **125.8 KB gzip-9 / 333.7 KB raw**）与 100% 离线零上传浏览器真流式 Playground（`web/playground`）；实机验证 0 外部请求、0 控制台错误、热扫描 **1.0–1.9 ms**、163-chunk 实时流式还原全流程 WASM 仅 **1.9 ms**（**172 项测试**，双后端 CI 全绿） |
-| **Sprint 4（200+ 对拍、Benchmark 与 v1.0.0）** | 200+ Gitleaks 公开样本自动化对拍（目标召回 ≥ 95%、误报 ≤ 3%）、同机对比 Gitleaks Native 与 AC 消融 Benchmark、属性测试冲刺 **≥ 220 测**、发布 `mooncakes.io` 与 `v1.0.0` |
+| **Sprint 4（已完成，待发版）** | Vault 磁盘安全加固（CLI 层 `0600` + `MOONLEAK_VAULT_KEY` PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256 静态加密 + `--delete-vault`）、LLM 占位符宽容还原（内侧空白/大小写归一 + 严守 Fail-Open + 未还原残留 `stderr` 告警）、规避上游 `regexp` `\b` 遇到 UTF-16 代理对崩溃、240 样本分类对拍套件（内置 100% 召回 / 0% 误报，共享官方 222 规则与 Gitleaks v8.30.1 10 分类 100% 对齐且误报率低 4×）、同机 Gitleaks v8.30.1 压测（10 MB 干净日志 118–173 MB/s，同 222 规则快 3.7×，AC 消融 70.7×–106.7×）、确定性属性测试冲刺至 **227 项双后端全绿**、GitHub Action & pre-commit 模板（留 `v1.0.0` Tag 与 `mooncakes.io` 发布待初审确认后执行） |
 
 ---
 
