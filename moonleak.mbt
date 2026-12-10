@@ -89,6 +89,20 @@ pub fn Engine::redact(
 }
 
 ///|
+/// Scan `text` and redact findings using a fine-grained `RedactPolicy`.
+pub fn Engine::redact_with_policy(
+  self : Engine,
+  text : String,
+  policy : @vault.RedactPolicy,
+  file~ : String = "<memory>",
+) -> (String, @vault.Vault) {
+  let findings = self.scanner.scan(text, file~)
+  let vault = @vault.Vault::with_policy(policy)
+  let redacted = vault.redact(text, findings)
+  (redacted, vault)
+}
+
+///|
 /// Scan `text` and redact findings into an existing `Vault` so consistent
 /// placeholders are shared across multiple files or chat turns.
 pub fn Engine::redact_with_vault(

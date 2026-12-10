@@ -11,6 +11,38 @@ pub(all) enum RedactStrategy {
 }
 
 ///|
+/// Per-rule and per-category redaction policy (`by_rule > by_category > default_strategy`).
+#derive(Eq, Debug)
+pub(all) struct RedactPolicy {
+  default_strategy : RedactStrategy
+  by_category : Map[@rules.RuleCategory, RedactStrategy]
+  by_rule : Map[String, RedactStrategy]
+}
+
+///|
+pub fn RedactPolicy::default(
+  strategy~ : RedactStrategy = Placeholder,
+) -> RedactPolicy {
+  { default_strategy: strategy, by_category: Map([]), by_rule: Map([]), }
+}
+
+///|
+pub fn RedactPolicy::resolve(
+  self : RedactPolicy,
+  rule_id : String,
+  category : @rules.RuleCategory,
+) -> RedactStrategy {
+  match self.by_rule.get(rule_id) {
+    Some(s) => s
+    None =>
+      match self.by_category.get(category) {
+        Some(s) => s
+        None => self.default_strategy
+      }
+  }
+}
+
+///|
 /// A single secret-to-placeholder mapping stored inside a `Vault`.
 #derive(Eq, Debug)
 pub(all) struct VaultEntry {
@@ -44,17 +76,23 @@ pub struct Vault {
   priv secret_to_placeholder : Map[String, String]
   priv placeholder_to_secret : Map[String, String]
   priv counters : Map[String, Int32]
-  priv strategy : RedactStrategy
+  priv policy : RedactPolicy
 }
 
 ///|
 pub fn Vault::new(strategy~ : RedactStrategy = Placeholder) -> Vault {
+  Vault::with_policy(RedactPolicy::default(strategy~))
+}
+
+///|
+/// Create a `Vault` with fine-grained per-rule / per-category redaction policies.
+pub fn Vault::with_policy(policy : RedactPolicy) -> Vault {
   {
     entries: [],
     secret_to_placeholder: Map([]),
     placeholder_to_secret: Map([]),
     counters: Map([]),
-    strategy,
+    policy,
   }
 }
 
@@ -75,7 +113,12 @@ pub fn Vault::entries(self : Vault) -> Array[VaultEntry] {
 
 ///|
 pub fn Vault::strategy(self : Vault) -> RedactStrategy {
-  self.strategy
+  self.policy.default_strategy
+}
+
+///|
+pub fn Vault::policy(self : Vault) -> RedactPolicy {
+  self.policy
 }
 
 ///|
@@ -189,7 +232,8 @@ fn Vault::allocate_replacement(
   reserved_tokens : Map[String, Bool],
 ) -> String {
   let secret = finding.secret
-  match self.strategy {
+  let strategy = self.policy.resolve(finding.rule_id, finding.category)
+  match strategy {
     Mask => "[REDACTED:" + finding.rule_id + "]"
     Partial => partial_mask(secret)
     Placeholder =>

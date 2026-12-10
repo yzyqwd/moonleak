@@ -19,11 +19,29 @@ pub fn VaultError::message(Self) -> String
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) struct RedactPolicy {
+  default_strategy : RedactStrategy
+  by_category : Map[@rules.RuleCategory, RedactStrategy]
+  by_rule : Map[String, RedactStrategy]
+}
+pub fn RedactPolicy::default(strategy? : RedactStrategy) -> Self
+pub fn RedactPolicy::resolve(Self, String, @rules.RuleCategory) -> RedactStrategy
+
+#derive(Eq, @debug.Debug)
 pub(all) enum RedactStrategy {
   Placeholder
   Mask
   Partial
 }
+
+pub struct StreamRestorer {
+  // private fields
+}
+pub fn StreamRestorer::finish(Self) -> String
+pub fn StreamRestorer::new(Vault) -> Self
+pub fn StreamRestorer::push(Self, String) -> String
+pub fn StreamRestorer::push_bytes(Self, Bytes) -> String
+pub fn StreamRestorer::restored_count(Self) -> Int32
 
 pub struct Vault {
   // private fields
@@ -33,10 +51,13 @@ pub fn Vault::from_json_string(String) -> Self raise VaultError
 pub fn Vault::is_empty(Self) -> Bool
 pub fn Vault::len(Self) -> Int32
 pub fn Vault::new(strategy? : RedactStrategy) -> Self
+pub fn Vault::policy(Self) -> RedactPolicy
 pub fn Vault::redact(Self, String, Array[@scanner.Finding]) -> String
 pub fn Vault::restore(Self, String) -> String
 pub fn Vault::strategy(Self) -> RedactStrategy
+pub fn Vault::stream_restorer(Self) -> StreamRestorer
 pub fn Vault::to_json_string(Self) -> String
+pub fn Vault::with_policy(RedactPolicy) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct VaultEntry {
