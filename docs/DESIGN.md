@@ -71,7 +71,7 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | :--- | :--- |
 | **Sprint 1（已完成）** | AC 扁平 DFA + 局部窗口正则提速、PEM/PGP 整块脱敏、`StringView` 修复 Emoji 代理对、精确捕获组偏移、`Vault` 反序列化计数器恢复与碰撞避让、官方 `gitleaks.toml` 222/222 100% 编译通过、同步 `rules/default.toml`、44 规则全量正反例单测（**109 项测试**，双后端 CI 全绿） |
 | **Sprint 2（已完成）** | Base64 / URL 二次解码检测与外层无损脱敏还原、GitHub CRC32 & JWT Header 轻量离线结构校验、`RedactPolicy` 三级分类/规则策略、简洁版 `StreamRestorer` 流式还原状态机（支持 `push` / `push_bytes` 跨 UTF-8/UTF-16 切分）、CLI `stdin` 管道与 `--no-decode` / `--no-ac` / `--strict-verify` 开关（**164 项测试**，双后端 CI 全绿） |
-| **Sprint 3（80 KB 离线 WASM Playground）** | `cmd/wasm`（`wasm-gc`，实测 gzip ≤ 100 KB）与 100% 离线零上传浏览器真流式 Playground（上线 GitHub Pages，展示实时体积/耗时/零请求与逐 token 流式还原演示） |
+| **Sprint 3（已完成）** | `cmd/wasm`（`wasm-gc` + `use-js-builtin-string` 零宿主导入，实测 **125.8 KB gzip-9 / 333.7 KB raw**）与 100% 离线零上传浏览器真流式 Playground（`web/playground`）；实机验证 0 外部请求、0 控制台错误、热扫描 **1.0–1.9 ms**、163-chunk 实时流式还原全流程 WASM 仅 **1.9 ms**（**172 项测试**，双后端 CI 全绿） |
 | **Sprint 4（200+ 对拍、Benchmark 与 v1.0.0）** | 200+ Gitleaks 公开样本自动化对拍（目标召回 ≥ 95%、误报 ≤ 3%）、同机对比 Gitleaks Native 与 AC 消融 Benchmark、属性测试冲刺 **≥ 220 测**、发布 `mooncakes.io` 与 `v1.0.0` |
 
 ---

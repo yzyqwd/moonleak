@@ -2,7 +2,7 @@
 
 **High-performance secret scanner & reversible AI privacy redaction engine written in pure MoonBit.**
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [**Live Zero-Upload WASM Playground ↗**](https://yzyqwd.github.io/moonleak/)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.com/)
@@ -117,11 +117,12 @@ let restored = vault.restore(llm_reply)
 
 > Reproducible benchmark scripts and Gitleaks parity reports will be published in [`bench/`](bench/) during Milestones M6–M8.
 
-| Metric | MoonLeak (Target) | Gitleaks (Baseline) |
+| Metric | MoonLeak (Measured / Target) | Gitleaks (Baseline) |
 | :--- | :--- | :--- |
-| Scan Throughput (MB/s) | *To be measured* | *To be measured* |
-| WASM Core Size (gzipped) | *Target <= 150 KB* | N/A |
-| Gitleaks Parity Recall | *Target >= 95%* | Reference |
+| Scan Throughput (MB/s) | *CLI E2E: 161.6 MB/s clean · 24.4 MB/s 1 MB dirty (full vs-Gitleaks suite in M8)* | *M8 same-host run* |
+| WASM Core Size (gzip-9) | **125.8 KB** (`333.7 KB` raw, `wasm-gc`, 44 rules + decoders + streaming restorer) | N/A |
+| Official `gitleaks.toml` Compile | **222 / 222 (100%)** zero-edit compile | Reference |
+| Gitleaks Parity Recall | *Target >= 95% (M6)* | Reference |
 
 ---
 
@@ -131,10 +132,10 @@ let restored = vault.restore(llm_reply)
 - [x] **M2 (Week 1)**: Gitleaks TOML rule compiler (`src/rules`) & core scanning pipeline (`src/scanner`) with 44 built-in rules
 - [x] **M3 (Week 2)**: Reversible AI Vault (`src/vault`) & ANSI / JSON / SARIF 2.1.0 reporters (`src/reporter`)
 - [x] **M4 (Week 2)**: Native CLI (`cmd/cli`), root `Engine` facade, Git Unified Diff scanning & dual-target CI
-- [ ] **M5 (Week 3)**: Base64/URL nested secret decoding & `.moonleak.toml` project override rules
+- [x] **M5 (Week 3)**: Base64/URL nested secret decoding, offline GitHub CRC32 / JWT structural validation, `RedactPolicy`, `StreamRestorer` & CLI `stdin` pipes
 - [ ] **M6 (Week 4)**: Automated Gitleaks public test-suite parity verification (200+ samples)
-- [ ] **M7 (Week 5)**: Zero-upload browser WASM Playground for AI log/code sanitization
-- [ ] **M8 (Week 6)**: Throughput (MB/s) & WASM size (KB) benchmarks, QuickCheck property tests & `v1.0.0` release
+- [x] **M7 (Week 5)**: Zero-upload browser WASM Playground (`cmd/wasm` + `web/playground`, 125.8 KB gzip) with live streaming restoration
+- [ ] **M8 (Week 6)**: Same-host vs-Gitleaks throughput Benchmark, QuickCheck property tests (220+ tests) & `v1.0.0` release
 
 ---
 

@@ -2,7 +2,7 @@
 
 **纯 MoonBit 构建的高性能敏感凭证静态扫描与 AI 双向脱敏引擎。**
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [**在线零上传 WASM Playground 体验 ↗**](https://yzyqwd.github.io/moonleak/)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.cn/)
@@ -117,11 +117,12 @@ let restored = vault.restore(llm_reply)
 
 > 完整可复现基准测试脚本与 Gitleaks 公开测试集对拍数据将在 M6–M8 里程碑实测并公布于 [`bench/`](bench/)。
 
-| 指标 | MoonLeak（目标） | Gitleaks（对比基线） |
+| 指标 | MoonLeak（实测 / 目标） | Gitleaks（对比基线） |
 | :--- | :--- | :--- |
-| 扫描吞吐量（MB/s） | *M8 实测填入* | *M8 实测填入* |
-| 核心 WASM 体积（gzip） | *目标 <= 150 KB* | 不支持 WASM |
-| Gitleaks 公开样例召回率 | *目标 >= 95%* | 基准参考 |
+| 扫描吞吐量（MB/s） | *CLI 端到端实测：161.6 MB/s 干净日志 · 24.4 MB/s 1MB 脏日志（M8 补全同机对照）* | *M8 同机实测* |
+| 核心 WASM 体积（gzip-9） | **125.8 KB**（原始 `333.7 KB`，`wasm-gc`，含 44 规则 + 嵌套解码 + 流式还原） | 不支持 WASM |
+| 官方 `gitleaks.toml` 编译兼容 | **222 / 222（100%）** 零修改编译通过 | 基准参考 |
+| Gitleaks 公开样例召回率 | *目标 >= 95%（M6）* | 基准参考 |
 
 ---
 
@@ -131,10 +132,10 @@ let restored = vault.restore(llm_reply)
 - [x] **M2（第 1 周）**：完成 Gitleaks TOML 规则编译器（`src/rules`）、核心扫描器（`src/scanner`）及 44 条内置规则
 - [x] **M3（第 2 周）**：完成 AI 双向脱敏 Vault（`src/vault`）及 ANSI / JSON / SARIF 2.1.0 报告器（`src/reporter`）
 - [x] **M4（第 2 周）**：完成 Native CLI（`cmd/cli`）、根包 `Engine` 门面、Git Unified Diff 增量扫描与双后端 CI
-- [ ] **M5（第 3 周）**：实现 Base64/URL 嵌套解码检测与 `.moonleak.toml` 项目级覆盖配置
+- [x] **M5（第 3 周）**：完成 Base64/URL 嵌套解码检测、GitHub CRC32 / JWT 离线结构校验、`RedactPolicy`、`StreamRestorer` 流式还原与 CLI `stdin` 管道
 - [ ] **M6（第 4 周）**：接入 Gitleaks 公开测试样例自动化对拍（200+ 样本），调优召回率与误报率
-- [ ] **M7（第 5 周）**：上线浏览器端零上传本地脱敏 WASM Playground（GitHub Pages）
-- [ ] **M8（第 6 周）**：完成与 Gitleaks 吞吐量 & WASM 体积 Benchmark、补齐 QuickCheck 属性测试并发布 `v1.0.0`
+- [x] **M7（第 5 周）**：完成浏览器端零上传本地真流式 WASM Playground（`cmd/wasm` + `web/playground`，125.8 KB gzip）
+- [ ] **M8（第 6 周）**：完成与 Gitleaks 同机吞吐量 Benchmark、补齐属性测试（220+ 测）并发布 `v1.0.0`
 
 ---
 

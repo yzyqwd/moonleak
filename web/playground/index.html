@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoonLeak — Zero-Upload Offline WASM Secret Scanner & AI Redaction Playground</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <rect width="32" height="32" rx="8" fill="url(#ml-grad)"/>
+            <path d="M16 6L24 9.5V15.5C24 20.6 20.6 24.9 16 26.5C11.4 24.9 8 20.6 8 15.5V9.5L16 6Z" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M12.5 16L15 18.5L20 13.5" stroke="#a5f3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="ml-grad" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#7c3aed"/>
+                <stop offset="1" stop-color="#0284c7"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-row">
+            <h1>MoonLeak</h1>
+            <span class="badge badge-purple" id="wasm-version">v0.1.0</span>
+            <span class="badge badge-cyan">Pure MoonBit · wasm-gc</span>
+          </div>
+          <p class="subtitle" data-i18n="subtitle">
+            浏览器端 100% 离线零上传敏感凭证扫描与 AI 双向流式脱敏沙盒
+          </p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="btn-lang" class="btn btn-ghost btn-sm" type="button">EN / 中文</button>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/yzyqwd/moonleak" target="_blank" rel="noopener noreferrer">
+          GitHub ↗
+        </a>
+      </div>
+    </header>
+
+    <!-- Telemetry Strip -->
+    <section class="telemetry-bar" aria-label="Runtime Telemetry">
+      <div class="metric-pill metric-ok">
+        <span class="dot dot-green"></span>
+        <span class="metric-label" data-i18n="m_privacy">隐私隔离</span>
+        <strong id="metric-network">0 external requests · 100% 离线</strong>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label" data-i18n="m_wasm">WASM 内核</span>
+        <strong id="metric-wasm-size">Loading wasm-gc...</strong>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label" data-i18n="m_latency">本地扫描耗时</span>
+        <strong id="metric-latency">-- ms</strong>
+      </div>
+      <div class="metric-pill">
+        <span class="metric-label" data-i18n="m_rules">检测规则</span>
+        <strong id="metric-rules">-- rules</strong>
+      </div>
+    </section>
+
+    <!-- Compatibility Fallback Banner (Hidden when WASM loads cleanly) -->
+    <div id="compat-banner" class="compat-banner hidden" role="alert">
+      <div class="compat-title" data-i18n="compat_title">
+        当前浏览器暂不支持 WebAssembly GC + JS String Builtins
+      </div>
+      <p id="compat-detail" class="compat-detail"></p>
+      <p class="compat-hint" data-i18n="compat_hint">
+        请升级至 Chrome 130+ / Edge 130+ / Firefox 134+ / Safari 18.2+，或直接使用零依赖单文件 Native CLI：
+        <code>moon run cmd/cli -- demo</code>
+      </p>
+    </div>
+
+    <!-- Preset Samples & Controls -->
+    <section class="toolbar">
+      <div class="presets">
+        <span class="toolbar-label" data-i18n="presets_label">预设演练场景：</span>
+        <button class="btn btn-chip active" data-preset="incident" type="button" data-i18n="preset_incident">
+          🔥 故障日志 + PEM 私钥 + URL 编码
+        </button>
+        <button class="btn btn-chip" data-preset="k8s" type="button" data-i18n="preset_k8s">
+          ☸️ K8s Secret（Base64 嵌套泄露）
+        </button>
+        <button class="btn btn-chip" data-preset="verify" type="button" data-i18n="preset_verify">
+          🔐 GitHub CRC32 &amp; JWT 离线校验对照
+        </button>
+      </div>
+
+      <div class="controls">
+        <label class="toggle">
+          <input type="checkbox" id="opt-pii" checked />
+          <span data-i18n="opt_pii">启用 PII（邮箱/手机/身份证/IP）</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="opt-decode" checked />
+          <span data-i18n="opt_decode">Base64 / URL 嵌套解码</span>
+        </label>
+        <label class="select-wrap">
+          <span data-i18n="opt_strategy">策略</span>
+          <select id="opt-strategy">
+            <option value="placeholder" data-i18n="strat_placeholder">Placeholder（可逆还原）</option>
+            <option value="partial" data-i18n="strat_partial">Partial（局部掩码）</option>
+            <option value="mask" data-i18n="strat_mask">Mask（不可逆打死）</option>
+          </select>
+        </label>
+        <button id="btn-redact" class="btn btn-primary" type="button" data-i18n="btn_redact">
+          🛡️ 本地扫描并脱敏
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Raw Input + Highlight + Findings -->
+      <section class="column">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="step-num">1</span>
+              <h2 data-i18n="step1_title">原始敏感输入（纯本地内存处理）</h2>
+            </div>
+            <div class="tab-group">
+              <button id="tab-edit" class="tab-btn active" type="button" data-i18n="tab_edit">编辑源码</button>
+              <button id="tab-highlight" class="tab-btn" type="button" data-i18n="tab_highlight">命中高亮</button>
+            </div>
+          </div>
+
+          <div class="card-body">
+            <textarea
+              id="raw-input"
+              class="code-area"
+              spellcheck="false"
+              rows="12"
+              placeholder="Paste logs, .env, YAML, or code snippets here..."
+            ></textarea>
+            <pre id="highlight-preview" class="code-preview hidden"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2 data-i18n="findings_title">检出明细</h2>
+              <span class="count-pill" id="findings-count">0</span>
+            </div>
+            <span class="muted-note" id="findings-summary"></span>
+          </div>
+          <div id="findings-list" class="findings-list"></div>
+        </div>
+      </section>
+
+      <!-- Right Column: Redacted Safe Output + Live Streaming Restorer -->
+      <section class="column">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="step-num">2</span>
+              <h2 data-i18n="step2_title">安全脱敏结果（可放心发送给大模型）</h2>
+            </div>
+            <div class="btn-group">
+              <button id="btn-copy-redacted" class="btn btn-ghost btn-sm" type="button" data-i18n="btn_copy">
+                📋 复制脱敏文本
+              </button>
+              <button id="btn-toggle-vault" class="btn btn-ghost btn-sm" type="button">
+                📦 Vault (<span id="vault-count">0</span>)
+              </button>
+            </div>
+          </div>
+          <div class="card-body">
+            <pre id="redacted-output" class="code-preview redacted-preview"></pre>
+            <div id="vault-drawer" class="vault-drawer hidden">
+              <div class="vault-drawer-head">
+                <span data-i18n="vault_note">本地内存映射表（绝不上传网络，刷新即销毁）</span>
+                <button id="btn-copy-vault" class="btn btn-ghost btn-xs" type="button" data-i18n="btn_copy_vault">
+                  复制 vault.json
+                </button>
+              </div>
+              <pre id="vault-json-view" class="vault-json"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="card stream-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="step-num step-num-accent">3</span>
+              <h2 data-i18n="step3_title">大模型真流式输出 &amp; WASM 实时无损还原</h2>
+            </div>
+            <div class="btn-group">
+              <button id="btn-stream-demo" class="btn btn-accent btn-sm" type="button" data-i18n="btn_stream">
+                ▶ 模拟 LLM 流式还原
+              </button>
+              <button id="btn-restore-once" class="btn btn-ghost btn-sm" type="button" data-i18n="btn_restore">
+                ♻️ 整段还原
+              </button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="stream-grid">
+              <div class="stream-pane">
+                <div class="pane-label">
+                  <span data-i18n="pane_llm_raw">大模型原始回复（可编辑或粘贴真实回复）</span>
+                  <span class="chunk-badge" id="stream-chunk-indicator">Idle</span>
+                </div>
+                <textarea
+                  id="llm-reply-input"
+                  class="code-area code-area-sm"
+                  spellcheck="false"
+                  rows="7"
+                ></textarea>
+              </div>
+              <div class="stream-pane">
+                <div class="pane-label">
+                  <span data-i18n="pane_restored">MoonBit StreamRestorer 实时还原输出</span>
+                  <span class="restored-badge" id="stream-stats">Restored: 0</span>
+                </div>
+                <pre id="restored-output" class="code-preview restored-preview"></pre>
+              </div>
+            </div>
+            <div class="roundtrip-bar" id="roundtrip-status"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span data-i18n="footer_left">
+        MoonLeak · 纯 MoonBit 核心引擎（Apache-2.0）· 所有检测、脱敏与流式还原均在您的浏览器本地 WASM 沙盒内完成
+      </span>
+      <span id="footer-verify">Zero external requests verified</span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

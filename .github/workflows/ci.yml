@@ -37,6 +37,9 @@ jobs:
       - name: Run unit tests (native)
         run: moon test --target native
 
+      - name: Build release Wasm-GC Playground core
+        run: moon build --target wasm-gc --release cmd/wasm
+
       - name: Run CLI demo and self-scan
         run: |
           moon run cmd/cli -- demo
