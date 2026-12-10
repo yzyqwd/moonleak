@@ -1,0 +1,14 @@
+import {
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/vault",
+}
+
+import {
+  "moonbitlang/core/json",
+} for "test"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "wasm-gc": { "use-js-builtin-string": true } },
+)
