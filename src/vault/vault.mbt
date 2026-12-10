@@ -81,12 +81,12 @@ pub fn Vault::strategy(self : Vault) -> RedactStrategy {
 ///|
 fn normalize_rule_tag(rule_id : String) -> String {
   let buf = StringBuilder()
-  for i = 0; i < rule_id.length(); i = i + 1 {
-    let cu = rule_id.code_unit_at(i).to_int()
-    if cu >= 97 && cu <= 122 {
-      buf.write_char((cu - 32).unsafe_to_char())
-    } else if (cu >= 65 && cu <= 90) || (cu >= 48 && cu <= 57) {
-      buf.write_char(cu.unsafe_to_char())
+  for ch in rule_id {
+    let cp = ch.to_int()
+    if cp >= 97 && cp <= 122 {
+      buf.write_char((cp - 32).unsafe_to_char())
+    } else if (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) {
+      buf.write_char(ch)
     } else {
       buf.write_char('_')
     }
@@ -101,28 +101,92 @@ fn slice_str(s : String, start : Int32, end : Int32) -> String {
   if a >= b {
     return ""
   }
+  s[a:b].to_owned()
+}
+
+///|
+/// Produce a partially masked display preview (e.g. `sk-p****2iO4`),
+/// operating on Unicode scalar values so surrogate pairs are never split.
+pub fn partial_mask(secret : String) -> String {
+  let chars : Array[Char] = []
+  for ch in secret {
+    chars.push(ch)
+  }
+  let n = chars.length()
+  if n <= 6 {
+    return "****"
+  }
+  let keep = if n >= 16 { 4 } else { 2 }
   let buf = StringBuilder()
-  for i = a; i < b; i = i + 1 {
-    buf.write_char(s.code_unit_at(i).to_int().unsafe_to_char())
+  for i = 0; i < keep; i = i + 1 {
+    buf.write_char(chars[i])
+  }
+  buf.write_string("****")
+  for i = n - keep; i < n; i = i + 1 {
+    buf.write_char(chars[i])
   }
   buf.to_string()
 }
 
 ///|
-/// Produce a partially masked display preview (e.g. `sk-p****2iO4`).
-pub fn partial_mask(secret : String) -> String {
-  let n = secret.length()
-  if n <= 6 {
-    return "****"
+/// Scan `text` for any pre-existing `{{MOONLEAK_...}}` token spans so newly
+/// allocated placeholders never collide with literal text and repeated `redact`
+/// calls remain idempotent.
+fn collect_existing_tokens(
+  text : String,
+) -> (Map[String, Bool], Array[(Int32, Int32)]) {
+  let tokens : Map[String, Bool] = Map([])
+  let spans : Array[(Int32, Int32)] = []
+  let n = text.length()
+  let mut i = 0
+  while i + 13 < n {
+    if text.code_unit_at(i) == '{' &&
+      text.code_unit_at(i + 1) == '{' &&
+      text[i:i + 11] == "{{MOONLEAK_" {
+      let mut end_idx = -1
+      let mut j = i + 11
+      while j + 1 < n {
+        if text.code_unit_at(j) == '}' && text.code_unit_at(j + 1) == '}' {
+          end_idx = j + 2
+          break
+        }
+        if text.code_unit_at(j) == '\n' || j - i > 128 {
+          break
+        }
+        j = j + 1
+      }
+      if end_idx > 0 {
+        let tok = text[i:end_idx].to_owned()
+        tokens.set(tok, true)
+        spans.push((i, end_idx))
+        i = end_idx
+        continue
+      }
+    }
+    i = i + 1
   }
-  let keep = if n >= 16 { 4 } else { 2 }
-  slice_str(secret, 0, keep) + "****" + slice_str(secret, n - keep, n)
+  (tokens, spans)
+}
+
+///|
+fn overlaps_any_span(
+  start : Int32,
+  end : Int32,
+  spans : Array[(Int32, Int32)],
+) -> Bool {
+  for sp in spans {
+    if start < sp.1 && end > sp.0 {
+      return true
+    }
+  }
+  false
 }
 
 ///|
 fn Vault::allocate_replacement(
   self : Vault,
   finding : @scanner.Finding,
+  reserved_tokens : Map[String, Bool],
 ) -> String {
   let secret = finding.secret
   match self.strategy {
@@ -141,16 +205,25 @@ fn Vault::allocate_replacement(
         }
         None => {
           let tag = normalize_rule_tag(finding.rule_id)
-          let next_num = match self.counters.get(tag) {
+          let mut next_num = match self.counters.get(tag) {
             Some(c) => c + 1
             None => 1
           }
-          self.counters.set(tag, next_num)
-          let placeholder = "{{MOONLEAK_" +
+          let mut placeholder = "{{MOONLEAK_" +
             tag +
             "_" +
             next_num.to_string() +
             "}}"
+          while reserved_tokens.contains(placeholder) ||
+                self.placeholder_to_secret.contains(placeholder) {
+            next_num = next_num + 1
+            placeholder = "{{MOONLEAK_" +
+              tag +
+              "_" +
+              next_num.to_string() +
+              "}}"
+          }
+          self.counters.set(tag, next_num)
           self.secret_to_placeholder.set(secret, placeholder)
           self.placeholder_to_secret.set(placeholder, secret)
           self.entries.push({
@@ -169,16 +242,7 @@ fn Vault::allocate_replacement(
 ///|
 fn sort_by_start(findings : Array[@scanner.Finding]) -> Array[@scanner.Finding] {
   let copy = findings.copy()
-  let n = copy.length()
-  for i = 1; i < n; i = i + 1 {
-    let key = copy[i]
-    let mut j = i - 1
-    while j >= 0 && copy[j].start_offset > key.start_offset {
-      copy[j + 1] = copy[j]
-      j = j - 1
-    }
-    copy[j + 1] = key
-  }
+  copy.sort_by(fn(a, b) { a.start_offset - b.start_offset })
   copy
 }
 
@@ -192,6 +256,7 @@ pub fn Vault::redact(
   if findings.length() == 0 || text.length() == 0 {
     return text
   }
+  let (reserved_tokens, existing_spans) = collect_existing_tokens(text)
   let ordered = sort_by_start(findings)
   let buf = StringBuilder()
   let mut cursor = 0
@@ -204,19 +269,26 @@ pub fn Vault::redact(
     if end <= f.start_offset {
       continue
     }
-    buf.write_string(slice_str(text, cursor, f.start_offset))
-    buf.write_string(self.allocate_replacement(f))
+    if existing_spans.length() > 0 &&
+      overlaps_any_span(f.start_offset, end, existing_spans) {
+      continue
+    }
+    if f.start_offset > cursor {
+      buf.write_view(text[cursor:f.start_offset])
+    }
+    buf.write_string(self.allocate_replacement(f, reserved_tokens))
     cursor = end
   }
   if cursor < n {
-    buf.write_string(slice_str(text, cursor, n))
+    buf.write_view(text[cursor:n])
   }
   buf.to_string()
 }
 
 ///|
 /// Restore all `{{MOONLEAK_...}}` placeholders in `text` back to their original values.
-/// Single-pass scanner ensures replacement values containing braces are never re-expanded.
+/// Single-pass scanner ensures replacement values containing braces are never re-expanded
+/// and UTF-16 surrogate pairs (e.g. Emoji) are preserved losslessly.
 pub fn Vault::restore(self : Vault, text : String) -> String {
   if self.placeholder_to_secret.is_empty() || text.length() == 0 {
     return text
@@ -224,12 +296,13 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
   let buf = StringBuilder()
   let n = text.length()
   let mut i = 0
+  let mut seg_start = 0
   while i < n {
     // Look for "{{MOONLEAK_"
     if i + 11 < n &&
       text.code_unit_at(i) == '{' &&
       text.code_unit_at(i + 1) == '{' &&
-      slice_str(text, i, i + 11) == "{{MOONLEAK_" {
+      text[i:i + 11] == "{{MOONLEAK_" {
       let mut end_idx = -1
       let mut j = i + 11
       while j + 1 < n {
@@ -246,16 +319,25 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
         let token = slice_str(text, i, end_idx)
         match self.placeholder_to_secret.get(token) {
           Some(original) => {
+            if i > seg_start {
+              buf.write_view(text[seg_start:i])
+            }
             buf.write_string(original)
             i = end_idx
+            seg_start = end_idx
             continue
           }
           None => ()
         }
       }
     }
-    buf.write_char(text.code_unit_at(i).to_int().unsafe_to_char())
     i = i + 1
+  }
+  if seg_start == 0 {
+    return text
+  }
+  if seg_start < n {
+    buf.write_view(text[seg_start:n])
   }
   buf.to_string()
 }
@@ -296,7 +378,37 @@ fn category_from_str(s : String) -> @rules.RuleCategory {
 }
 
 ///|
-/// Deserialize a `Vault` previously saved with `Vault::to_json_string()`.
+/// Parse `{{MOONLEAK_<TAG>_<N>}}` to recover `(tag, counter)` on deserialization.
+fn parse_placeholder_counter(placeholder : String) -> (String, Int32)? {
+  if !placeholder.has_prefix("{{MOONLEAK_") || !placeholder.has_suffix("}}") {
+    return None
+  }
+  let inner = slice_str(placeholder, 11, placeholder.length() - 2)
+  let mut last_us = -1
+  for i = inner.length() - 1; i >= 0; i = i - 1 {
+    if inner.code_unit_at(i) == '_' {
+      last_us = i
+      break
+    }
+  }
+  if last_us <= 0 || last_us + 1 >= inner.length() {
+    return None
+  }
+  let tag = slice_str(inner, 0, last_us)
+  let mut num = 0
+  for i = last_us + 1; i < inner.length(); i = i + 1 {
+    let cu = inner.code_unit_at(i).to_int()
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    num = num * 10 + (cu - 48)
+  }
+  Some((tag, num))
+}
+
+///|
+/// Deserialize a `Vault` previously saved with `Vault::to_json_string()`,
+/// restoring per-tag counters so subsequent redactions continue monotonically.
 pub fn Vault::from_json_string(json_str : String) -> Vault raise VaultError {
   let parsed = @json.parse(json_str[:]) catch {
     err => raise InvalidVaultJson(err.to_string())
@@ -331,6 +443,18 @@ pub fn Vault::from_json_string(json_str : String) -> Vault raise VaultError {
                 }
                 vault.secret_to_placeholder.set(original, placeholder)
                 vault.placeholder_to_secret.set(placeholder, original)
+                match parse_placeholder_counter(placeholder) {
+                  Some((tag, num)) => {
+                    let prev = match vault.counters.get(tag) {
+                      Some(c) => c
+                      None => 0
+                    }
+                    if num > prev {
+                      vault.counters.set(tag, num)
+                    }
+                  }
+                  None => ()
+                }
                 vault.entries.push({
                   placeholder,
                   original,

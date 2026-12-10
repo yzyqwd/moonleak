@@ -92,3 +92,76 @@ test "unknown placeholder tokens are left untouched during restore" {
   let text = "Keep {{MOONLEAK_UNKNOWN_99}} and {{template_var}} intact"
   assert_eq(vault.restore(text), text)
 }
+
+///|
+test "from_json_string restores counters so subsequent redactions never collide" {
+  let scanner = @scanner.Scanner::default()
+  let key1 = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let key2 = "sk-proj-" + "2Ab8cD4eF6gH0iJ3kL5mN7pQ9rS1tU4vW6xY8z"
+  let v1 = @vault.Vault::new()
+  let r1 = v1.redact("K1=" + key1, scanner.scan("K1=" + key1))
+  assert_eq(r1, "K1={{MOONLEAK_OPENAI_API_KEY_1}}")
+
+  let loaded = @vault.Vault::from_json_string(v1.to_json_string())
+  let r2 = loaded.redact("K2=" + key2, scanner.scan("K2=" + key2))
+  assert_eq(r2, "K2={{MOONLEAK_OPENAI_API_KEY_2}}")
+  assert_eq(loaded.len(), 2)
+  assert_eq(loaded.restore(r1 + "\n" + r2), "K1=" + key1 + "\nK2=" + key2)
+}
+
+///|
+test "redact avoids colliding with literal placeholder strings already in input" {
+  let scanner = @scanner.Scanner::default()
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let raw = "Doc mentions {{MOONLEAK_OPENAI_API_KEY_1}} literally, real=" + key
+  let vault = @vault.Vault::new()
+  let redacted = vault.redact(raw, scanner.scan(raw))
+  assert_true(redacted.contains("{{MOONLEAK_OPENAI_API_KEY_1}}"))
+  assert_true(redacted.contains("{{MOONLEAK_OPENAI_API_KEY_2}}"))
+  assert_false(redacted.contains(key))
+  assert_eq(vault.restore(redacted), raw)
+}
+
+///|
+test "repeated redact call on already redacted text is idempotent" {
+  let scanner = @scanner.Scanner::default()
+  let key = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let raw = "TOKEN=" + key
+  let vault = @vault.Vault::new()
+  let once = vault.redact(raw, scanner.scan(raw))
+  let twice = vault.redact(once, scanner.scan(once))
+  assert_eq(twice, once)
+  assert_eq(vault.restore(twice), raw)
+}
+
+///|
+test "redact and restore preserve utf-16 surrogate pair emojis losslessly" {
+  let scanner = @scanner.Scanner::default(include_pii=true)
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let raw = "🚀 部署告警 🔥 用户 alice@acme-corp.io 密钥=" +
+    key +
+    " ✅🎉"
+  let vault = @vault.Vault::new()
+  let redacted = vault.redact(raw, scanner.scan(raw))
+  assert_true(redacted.contains("🚀 部署告警 🔥"))
+  assert_true(redacted.contains("✅🎉"))
+  assert_false(redacted.contains(key))
+  assert_eq(vault.restore(redacted), raw)
+}
+
+///|
+test "redact replaces entire PEM private key block without leaking body" {
+  let scanner = @scanner.Scanner::default()
+  let pem = "-----BEGIN RSA PRIVATE KEY-----\n" +
+    "MIIEpAIBAAKCAQEA7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0\n" +
+    "wX2yZ4aB6cD8eF0gH2jK4mN6pQ8rS0tV2wX4yZ6aB8cD0eF2gH4jK6mN8pQ0rS2t\n" +
+    "-----END RSA PRIVATE KEY-----"
+  let raw = "Before key\n" + pem + "\nAfter key"
+  let vault = @vault.Vault::new()
+  let redacted = vault.redact(raw, scanner.scan(raw))
+  assert_false(redacted.contains("MIIEpAIBAAKCAQEA"))
+  assert_false(redacted.contains("END RSA PRIVATE KEY"))
+  assert_true(redacted.contains("Before key"))
+  assert_true(redacted.contains("After key"))
+  assert_eq(vault.restore(redacted), raw)
+}
