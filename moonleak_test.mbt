@@ -76,3 +76,36 @@ test "engine scans git diff and reports clean when no secrets added" {
     #|
   assert_eq(engine.scan_diff(clean_diff).length(), 0)
 }
+
+///|
+test "engine end-to-end emoji and full PEM private key redaction round-trip" {
+  let engine = @moonleak.Engine::default(include_pii=true)
+  let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n" +
+    "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n" +
+    "QyNTUxOQAAACB7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0wX2yZ4aB\n" +
+    "-----END OPENSSH PRIVATE KEY-----"
+  let raw = "🔥 紧急故障：联系 ops@acme-corp.io\n" +
+    pem +
+    "\n🚀 请排查权限"
+  let (redacted, vault) = engine.redact(raw, file="crash.log")
+  assert_false(redacted.contains("b3BlbnNzaC1rZXktdjE"))
+  assert_false(redacted.contains("ops@acme-corp.io"))
+  assert_true(redacted.contains("🔥 紧急故障"))
+  assert_true(redacted.contains("🚀 请排查权限"))
+  assert_eq(vault.restore(redacted), raw)
+}
+
+///|
+test "engine respects ScanOptions use_ac_prefilter ablation toggle" {
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let text = "line1=ok\nOPENAI_API_KEY=" + key + "\nline3=ok\n"
+  let opts_on = @scanner.ScanOptions::default()
+  let opts_off : @scanner.ScanOptions = { ..opts_on, use_ac_prefilter: false, }
+  let f_on = @moonleak.Engine::default(options=opts_on).scan(text)
+  let f_off = @moonleak.Engine::default(options=opts_off).scan(text)
+  assert_eq(f_on.length(), 1)
+  assert_eq(f_off.length(), 1)
+  assert_eq(f_on[0].rule_id, f_off[0].rule_id)
+  assert_eq(f_on[0].start_offset, f_off[0].start_offset)
+  assert_eq(f_on[0].end_offset, f_off[0].end_offset)
+}

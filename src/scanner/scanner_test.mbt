@@ -194,3 +194,192 @@ test "scanner generates deterministic sha256-backed fingerprints" {
   assert_eq(f1[0].fingerprint, f2[0].fingerprint)
   assert_true(f1[0].fingerprint.has_prefix("a.env:openai-api-key:1:"))
 }
+
+///|
+test "scanner captures complete PEM private key block through END marker" {
+  let scanner = @scanner.Scanner::default()
+  let pem = "-----BEGIN RSA PRIVATE KEY-----\n" +
+    "MIIEpAIBAAKCAQEA7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0\n" +
+    "wX2yZ4aB6cD8eF0gH2jK4mN6pQ8rS0tV2wX4yZ6aB8cD0eF2gH4jK6mN8pQ0rS2t\n" +
+    "-----END RSA PRIVATE KEY-----"
+  let text = "header line\n" + pem + "\ntrailing normal log"
+  let findings = scanner.scan(text, file="deploy.pem")
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].rule_id, "private-key-pem")
+  assert_eq(findings[0].secret, pem)
+  assert_eq(findings[0].line, 2)
+  assert_eq(findings[0].end_line, 5)
+  assert_eq(
+    text[findings[0].start_offset:findings[0].end_offset].to_owned(),
+    pem,
+  )
+}
+
+///|
+test "scanner captures complete PGP private key block through END marker" {
+  let scanner = @scanner.Scanner::default()
+  let pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" +
+    "Version: GnuPG v2\n\n" +
+    "lQOYBGQ7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0wX2yZ4aB\n" +
+    "-----END PGP PRIVATE KEY BLOCK-----"
+  let findings = scanner.scan(pgp, file="secring.asc")
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].rule_id, "pgp-private-key")
+  assert_eq(findings[0].secret, pgp)
+}
+
+///|
+test "scanner extends truncated PEM private key body without swallowing normal logs" {
+  let scanner = @scanner.Scanner::default()
+  let truncated = "-----BEGIN EC PRIVATE KEY-----\n" +
+    "Proc-Type: 4,ENCRYPTED\n" +
+    "MHcCAQEEIA7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0wX2yZ\n" +
+    "wX2yZ4aB6cD8eF0gH2jK4mN6pQ8rS0tV2wX4yZ6aB8cD0eF2gH4jK6mN8pQ0rS2t"
+  let text = truncated + "\nINFO request completed in 12ms"
+  let findings = scanner.scan(text, file="partial.log")
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].secret, truncated)
+  assert_false(findings[0].secret.contains("INFO request completed"))
+}
+
+///|
+test "scanner detects multi-line PEM block inside git unified diff with real lines" {
+  let scanner = @scanner.Scanner::default()
+  let diff = "diff --git a/keys/id.pem b/keys/id.pem\n" +
+    "--- a/keys/id.pem\n" +
+    "+++ b/keys/id.pem\n" +
+    "@@ -1,1 +1,4 @@\n" +
+    " # keep\n" +
+    "+-----BEGIN RSA PRIVATE KEY-----\n" +
+    "+MIIEpAIBAAKCAQEA7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK2mN4pQ6rS8tV0\n" +
+    "+-----END RSA PRIVATE KEY-----\n"
+  let findings = scanner.scan_diff(diff)
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].rule_id, "private-key-pem")
+  assert_eq(findings[0].line, 2)
+  assert_eq(findings[0].end_line, 4)
+  assert_true(findings[0].secret.contains("MIIEpAIBAAKCAQEA"))
+  assert_true(findings[0].secret.contains("END RSA PRIVATE KEY"))
+}
+
+///|
+test "scanner preserves emoji surrogate pairs in line_text and exact offsets" {
+  let scanner = @scanner.Scanner::default()
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let line = "🚀🔥 线上日志 key=" + key + " 🎉"
+  let findings = scanner.scan(line, file="emoji.log")
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].line_text, line)
+  assert_eq(
+    line[findings[0].start_offset:findings[0].end_offset].to_owned(),
+    key,
+  )
+}
+
+///|
+test "capture group offset stays exact even when secret substring repeats earlier in match" {
+  let toml =
+    #|[[rules]]
+    #|id = "dup-prefix-capture"
+    #|description = "Rule with repeated substring before capture group"
+    #|regex = '''token_([A-Za-z0-9]{16})_sep_([A-Za-z0-9]{16})'''
+    #|keywords = ["token_"]
+    #|secretGroup = 2
+    #|entropy = 2.0
+    #|
+  let ruleset = @rules.compile_toml(toml)
+  let scanner = @scanner.Scanner::new(ruleset)
+  let repeated = "9Xk2mPq7vL4nR8wT"
+  let text = "token_" + repeated + "_sep_" + repeated
+  let findings = scanner.scan(text)
+  assert_eq(findings.length(), 1)
+  // Group 2 starts after `token_` (6) + 16 + `_sep_` (5) = 27, NOT at 6
+  assert_eq(findings[0].start_offset, 27)
+  assert_eq(findings[0].end_offset, 43)
+  assert_eq(findings[0].secret, repeated)
+}
+
+///|
+test "allowlist condition AND requires all non-empty criteria to match" {
+  let toml =
+    #|[[rules]]
+    #|id = "cond-token"
+    #|description = "Conditional Token"
+    #|regex = '''ctok_[A-Za-z0-9_]{24}'''
+    #|keywords = ["ctok_"]
+    #|entropy = 3.0
+    #|
+    #|  [[rules.allowlists]]
+    #|  condition = "AND"
+    #|  paths = ['''^tests/.*''']
+    #|  regexes = ['''ctok_demo_.*''']
+    #|
+  let scanner = @scanner.Scanner::new(@rules.compile_toml(toml))
+  let demo_tok = "ctok_demo_" + "9Xk2mPq7vL4nR8wT1zB5"
+  let prod_tok = "ctok_prod_" + "9Xk2mPq7vL4nR8wT1zB5"
+  // Both path and regex match -> suppressed
+  assert_eq(scanner.scan(demo_tok, file="tests/a.env").length(), 0)
+  // Path matches, regex does not -> still detected
+  assert_eq(scanner.scan(prod_tok, file="tests/a.env").length(), 1)
+  // Regex matches, path does not -> still detected
+  assert_eq(scanner.scan(demo_tok, file="src/a.env").length(), 1)
+}
+
+///|
+test "path-only rule detects sensitive key archive filenames" {
+  let toml =
+    #|[[rules]]
+    #|id = "pkcs12-file"
+    #|description = "PKCS12 Archive"
+    #|path = '''(?i)^.*\.(p12|pfx)$'''
+    #|severity = "high"
+    #|
+  let scanner = @scanner.Scanner::new(@rules.compile_toml(toml))
+  let hit = scanner.scan("binary", file="certs/prod-keystore.p12")
+  assert_eq(hit.length(), 1)
+  assert_eq(hit[0].rule_id, "pkcs12-file")
+  assert_eq(scanner.scan("text", file="src/main.mbt").length(), 0)
+}
+
+///|
+test "windowed AC scanning matches full-scan ablation identically across long single-line input" {
+  let buf = StringBuilder()
+  for i = 0; i < 60; i = i + 1 {
+    let _ = i
+    buf.write_string("ordinary_minified_js_payload_segment_without_secrets;")
+  }
+  let k1 = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let k2 = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  buf.write_string("var a=\"" + k1 + "\";")
+  for i = 0; i < 60; i = i + 1 {
+    let _ = i
+    buf.write_string("more_minified_bundle_padding_text_here_0000;")
+  }
+  buf.write_string("var b=\"" + k2 + "\";")
+  let payload = buf.to_string()
+  let opts_on = @scanner.ScanOptions::default()
+  let opts_off : @scanner.ScanOptions = { ..opts_on, use_ac_prefilter: false, }
+  let f_on = @scanner.Scanner::default(options=opts_on).scan(
+    payload,
+    file="bundle.min.js",
+  )
+  let f_off = @scanner.Scanner::default(options=opts_off).scan(
+    payload,
+    file="bundle.min.js",
+  )
+  assert_eq(f_on.length(), 2)
+  assert_eq(f_on, f_off)
+}
+
+///|
+test "adjacent overlapping keyword windows deduplicate cleanly without duplicate findings" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let k2 = "sk-proj-" + "2Ab8cD4eF6gH0iJ3kL5mN7pQ9rS1tU4vW6xY8z"
+  let text = "a=" + k1 + " b=" + k2 + " c=" + k1
+  let findings = scanner.scan(text)
+  assert_eq(findings.length(), 3)
+  assert_eq(findings[0].secret, k1)
+  assert_eq(findings[1].secret, k2)
+  assert_eq(findings[2].secret, k1)
+}
