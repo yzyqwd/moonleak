@@ -97,3 +97,13 @@ test "text report tags invalid checksum mismatch for synthetic github token" {
   let txt = @reporter.format_text(findings)
   assert_true(txt.contains("[checksum-mismatch]"))
 }
+
+///|
+test "sarif normalizes Windows backslashes and leading ./ in artifactLocation uri" {
+  let scanner = @scanner.Scanner::default()
+  let secret = "AKIA" + "4X9K2M7Q8V3N6P5R"
+  let findings = scanner.scan("AWS=" + secret, file=".\\deploy\\prod.env")
+  let sarif = @reporter.format_sarif(findings)
+  assert_true(@json.valid(sarif[:]))
+  assert_true(sarif.contains("\"uri\": \"deploy/prod.env\""))
+}

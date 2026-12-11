@@ -70,13 +70,15 @@ fn load_engine(
     Some(p) => {
       let content = @fs.read_file_to_string(p) catch {
         err => {
-          println("Error reading rules file `" + p + "`: " + io_err_msg(err))
+          write_stderr_line(
+            "Error reading rules file `" + p + "`: " + io_err_msg(err),
+          )
           return None
         }
       }
       Some(@moonleak.Engine::from_toml(content, options~)) catch {
         err => {
-          println("Error compiling TOML rules: " + err.message())
+          write_stderr_line("Error compiling TOML rules: " + err.message())
           None
         }
       }
@@ -84,7 +86,9 @@ fn load_engine(
     None =>
       Some(@moonleak.Engine::default(include_pii~, options~)) catch {
         err => {
-          println("Error initializing built-in rules: " + err.message())
+          write_stderr_line(
+            "Error initializing built-in rules: " + err.message(),
+          )
           None
         }
       }
@@ -98,13 +102,27 @@ fn read_text_or_stdin(path_opt : String?) -> (String, String)? {
     Some(p) => {
       let content = @fs.read_file_to_string(p) catch {
         err => {
-          println("Error reading `" + p + "`: " + io_err_msg(err))
+          write_stderr_line("Error reading `" + p + "`: " + io_err_msg(err))
           return None
         }
       }
       Some((content, p))
     }
   }
+}
+
+///|
+fn ascii_lower_str(s : String) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    let cp = ch.to_int()
+    if cp >= 65 && cp <= 90 {
+      buf.write_char((cp + 32).unsafe_to_char())
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  buf.to_string()
 }
 
 ///|
@@ -128,20 +146,22 @@ fn is_default_ignored_dir(name : String) -> Bool {
 
 ///|
 fn is_binary_extension(path : String) -> Bool {
-  path.has_suffix(".wasm") ||
-  path.has_suffix(".exe") ||
-  path.has_suffix(".dll") ||
-  path.has_suffix(".lib") ||
-  path.has_suffix(".obj") ||
-  path.has_suffix(".png") ||
-  path.has_suffix(".jpg") ||
-  path.has_suffix(".jpeg") ||
-  path.has_suffix(".gif") ||
-  path.has_suffix(".pdf") ||
-  path.has_suffix(".zip") ||
-  path.has_suffix(".gz") ||
-  path.has_suffix(".core") ||
-  path.has_suffix(".mi")
+  let low = ascii_lower_str(path)
+  low.has_suffix(".wasm") ||
+  low.has_suffix(".exe") ||
+  low.has_suffix(".dll") ||
+  low.has_suffix(".lib") ||
+  low.has_suffix(".obj") ||
+  low.has_suffix(".png") ||
+  low.has_suffix(".jpg") ||
+  low.has_suffix(".jpeg") ||
+  low.has_suffix(".gif") ||
+  low.has_suffix(".webp") ||
+  low.has_suffix(".pdf") ||
+  low.has_suffix(".zip") ||
+  low.has_suffix(".gz") ||
+  low.has_suffix(".core") ||
+  low.has_suffix(".mi")
 }
 
 ///|
@@ -215,11 +235,11 @@ fn write_output(
     Some(p) =>
       try {
         @fs.write_string_to_file(p, content)
-        println("Wrote output to " + p)
+        write_stderr_line("Wrote output to " + p)
         true
       } catch {
         err => {
-          println("Error writing `" + p + "`: " + io_err_msg(err))
+          write_stderr_line("Error writing `" + p + "`: " + io_err_msg(err))
           false
         }
       }
@@ -274,6 +294,21 @@ fn run_demo() -> Unit {
 }
 
 ///|
+fn require_option_value(
+  args : Array[String],
+  idx : Int32,
+  flag : String,
+) -> String {
+  if idx + 1 >= args.length() {
+    write_stderr_line("Error: missing value for option `" + flag + "`")
+    @env.exit(2)
+    ""
+  } else {
+    args[idx + 1]
+  }
+}
+
+///|
 fn run_scan_cmd(args : Array[String]) -> Unit {
   let mut target : String? = None
   let mut format : @reporter.ReportFormat = Text
@@ -288,20 +323,21 @@ fn run_scan_cmd(args : Array[String]) -> Unit {
   let mut i = 0
   while i < args.length() {
     let a = args[i]
-    if a == "--format" && i + 1 < args.length() {
-      match parse_format(args[i + 1]) {
+    if a == "--format" {
+      let v = require_option_value(args, i, a)
+      match parse_format(v) {
         Some(f) => format = f
         None => {
-          println("Unknown format: " + args[i + 1])
+          write_stderr_line("Error: unknown format `" + v + "`")
           @env.exit(2)
         }
       }
       i = i + 2
-    } else if a == "--output" && i + 1 < args.length() {
-      output_path = Some(args[i + 1])
+    } else if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--rules" && i + 1 < args.length() {
-      rules_path = Some(args[i + 1])
+    } else if a == "--rules" {
+      rules_path = Some(require_option_value(args, i, a))
       i = i + 2
     } else if a == "--pii" {
       include_pii = true
@@ -321,16 +357,31 @@ fn run_scan_cmd(args : Array[String]) -> Unit {
     } else if a == "--fail-on-leak" {
       fail_on_leak = true
       i = i + 1
-    } else if !a.has_prefix("-") && target is None {
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
+    } else if a.has_prefix("-") {
+      write_stderr_line("Error: unknown option for `scan`: `" + a + "`")
+      @env.exit(2)
+    } else if target is None {
       target = Some(a)
       i = i + 1
     } else {
-      i = i + 1
+      write_stderr_line(
+        "Error: unexpected extra argument for `scan`: `" + a + "`",
+      )
+      @env.exit(2)
     }
   }
   let scan_target = match target {
     Some(t) => t
     None => "."
+  }
+  if !@fs.path_exists(scan_target) {
+    write_stderr_line(
+      "Error: target path does not exist: `" + scan_target + "`",
+    )
+    @env.exit(2)
   }
   let options : @scanner.ScanOptions = {
     ..@scanner.ScanOptions::default(),
@@ -370,23 +421,28 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
   let mut output_path : String? = None
   let mut rules_path : String? = None
   let mut include_pii = false
+  let mut color = false
   let mut fail_on_leak = false
   let mut decode_nested = true
   let mut strict_verify = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
-    if a == "--format" && i + 1 < args.length() {
-      match parse_format(args[i + 1]) {
+    if a == "--format" {
+      let v = require_option_value(args, i, a)
+      match parse_format(v) {
         Some(f) => format = f
-        None => @env.exit(2)
+        None => {
+          write_stderr_line("Error: unknown format `" + v + "`")
+          @env.exit(2)
+        }
       }
       i = i + 2
-    } else if a == "--output" && i + 1 < args.length() {
-      output_path = Some(args[i + 1])
+    } else if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--rules" && i + 1 < args.length() {
-      rules_path = Some(args[i + 1])
+    } else if a == "--rules" {
+      rules_path = Some(require_option_value(args, i, a))
       i = i + 2
     } else if a == "--pii" {
       include_pii = true
@@ -394,17 +450,29 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
     } else if a == "--no-decode" {
       decode_nested = false
       i = i + 1
+    } else if a == "--no-color" {
+      color = false
+      i = i + 1
     } else if a == "--strict-verify" {
       strict_verify = true
       i = i + 1
     } else if a == "--fail-on-leak" {
       fail_on_leak = true
       i = i + 1
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
     } else if (a == "-" || !a.has_prefix("-")) && diff_path is None {
       diff_path = Some(a)
       i = i + 1
+    } else if a.has_prefix("-") {
+      write_stderr_line("Error: unknown option for `diff`: `" + a + "`")
+      @env.exit(2)
     } else {
-      i = i + 1
+      write_stderr_line(
+        "Error: unexpected extra argument for `diff`: `" + a + "`",
+      )
+      @env.exit(2)
     }
   }
   let (diff_text, _) = match read_text_or_stdin(diff_path) {
@@ -421,7 +489,7 @@ fn run_diff_cmd(args : Array[String]) -> Unit {
     None => @env.exit(2)
   }
   let findings = engine.scan_diff(diff_text)
-  let rendered = engine.report(findings, format~, color=false)
+  let rendered = engine.report(findings, format~, color~)
   if !write_output(output_path, rendered) {
     @env.exit(2)
   }
@@ -467,23 +535,24 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
   let mut i = 0
   while i < args.length() {
     let a = args[i]
-    if a == "--output" && i + 1 < args.length() {
-      output_path = Some(args[i + 1])
+    if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--vault" && i + 1 < args.length() {
-      vault_path = Some(args[i + 1])
+    } else if a == "--vault" {
+      vault_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--vault-key-env" && i + 1 < args.length() {
-      vault_key_env = Some(args[i + 1])
+    } else if a == "--vault-key-env" {
+      vault_key_env = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--rules" && i + 1 < args.length() {
-      rules_path = Some(args[i + 1])
+    } else if a == "--rules" {
+      rules_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--strategy" && i + 1 < args.length() {
-      match parse_strategy(args[i + 1]) {
+    } else if a == "--strategy" {
+      let v = require_option_value(args, i, a)
+      match parse_strategy(v) {
         Some(s) => strategy = s
         None => {
-          write_stderr_line("Unknown strategy: " + args[i + 1])
+          write_stderr_line("Error: unknown strategy `" + v + "`")
           @env.exit(2)
         }
       }
@@ -497,11 +566,20 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     } else if a == "--strict-verify" {
       strict_verify = true
       i = i + 1
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
     } else if (a == "-" || !a.has_prefix("-")) && input_path is None {
       input_path = Some(a)
       i = i + 1
+    } else if a.has_prefix("-") {
+      write_stderr_line("Error: unknown option for `redact`: `" + a + "`")
+      @env.exit(2)
     } else {
-      i = i + 1
+      write_stderr_line(
+        "Error: unexpected extra argument for `redact`: `" + a + "`",
+      )
+      @env.exit(2)
     }
   }
   let (content, label) = match read_text_or_stdin(input_path) {
@@ -580,23 +658,32 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
   let mut i = 0
   while i < args.length() {
     let a = args[i]
-    if a == "--output" && i + 1 < args.length() {
-      output_path = Some(args[i + 1])
+    if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--vault" && i + 1 < args.length() {
-      vault_path = Some(args[i + 1])
+    } else if a == "--vault" {
+      vault_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if a == "--vault-key-env" && i + 1 < args.length() {
-      vault_key_env = Some(args[i + 1])
+    } else if a == "--vault-key-env" {
+      vault_key_env = Some(require_option_value(args, i, a))
       i = i + 2
     } else if a == "--delete-vault" {
       delete_vault = true
       i = i + 1
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
     } else if (a == "-" || !a.has_prefix("-")) && input_path is None {
       input_path = Some(a)
       i = i + 1
+    } else if a.has_prefix("-") {
+      write_stderr_line("Error: unknown option for `restore`: `" + a + "`")
+      @env.exit(2)
     } else {
-      i = i + 1
+      write_stderr_line(
+        "Error: unexpected extra argument for `restore`: `" + a + "`",
+      )
+      @env.exit(2)
     }
   }
   let vp = match vault_path {
@@ -697,14 +784,19 @@ fn run_rules_cmd(args : Array[String]) -> Unit {
   let mut include_pii = false
   let mut i = 0
   while i < args.length() {
-    if args[i] == "--rules" && i + 1 < args.length() {
-      rules_path = Some(args[i + 1])
+    let a = args[i]
+    if a == "--rules" {
+      rules_path = Some(require_option_value(args, i, a))
       i = i + 2
-    } else if args[i] == "--pii" {
+    } else if a == "--pii" {
       include_pii = true
       i = i + 1
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
     } else {
-      i = i + 1
+      write_stderr_line("Error: unknown argument for `rules`: `" + a + "`")
+      @env.exit(2)
     }
   }
   let engine = match load_engine(rules_path, include_pii) {
@@ -754,7 +846,7 @@ fn main {
     "version" | "--version" | "-v" => println("moonleak " + @moonleak.version())
     "help" | "--help" | "-h" => print_usage()
     _ => {
-      println("Unknown subcommand: " + cmd)
+      write_stderr_line("Unknown subcommand: " + cmd)
       print_usage()
       @env.exit(2)
     }

@@ -194,3 +194,22 @@ test "toml parser preserves emoji and unicode in strings without corruption" {
   assert_eq(parsed.title, "MoonLeak 🚀 中文规则集")
   assert_eq(parsed.rules[0].description, "检测敏感密钥 🔐")
 }
+
+///|
+test "toml parser skips unknown composite arrays and inline tables gracefully" {
+  let sample =
+    #|title = "ext-fields"
+    #|extra_nums = [1, 2, 3]
+    #|extra_table = { enabled = true, nested = [10, 20] }
+    #|
+    #|[[rules]]
+    #|id = "ext-tok"
+    #|description = "Rule with unknown metadata"
+    #|regex = '''ext_[A-Za-z0-9]{16}'''
+    #|keywords = ["ext_"]
+    #|meta = { owner = "sec", ports = [80, 443] }
+    #|
+  let compiled = @rules.compile_toml(sample)
+  assert_eq(compiled.rules.length(), 1)
+  assert_eq(compiled.rules[0].def.id, "ext-tok")
+}

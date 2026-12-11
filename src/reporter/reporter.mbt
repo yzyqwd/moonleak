@@ -153,6 +153,25 @@ pub fn format_json(
 }
 
 ///|
+/// Normalize a local file path to a relative POSIX URI suitable for SARIF 2.1.0
+/// `artifactLocation.uri` (converts `\` to `/` and strips leading `./`).
+fn normalize_sarif_uri(path : String) -> String {
+  let buf = StringBuilder()
+  for ch in path {
+    if ch == '\\' {
+      buf.write_char('/')
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  let mut s = buf.to_string()
+  while s.has_prefix("./") {
+    s = s[2:].to_owned()
+  }
+  s
+}
+
+///|
 fn build_sarif_rule_json(
   id : String,
   description : String,
@@ -225,12 +244,18 @@ pub fn format_sarif(
       ),
     )
     let artifact : Map[String, Json] = Map([])
-    artifact.set("uri", Json::string(f.file))
+    artifact.set("uri", Json::string(normalize_sarif_uri(f.file)))
+    let start_line = if f.line < 1 { 1 } else { f.line }
+    let start_col = if f.column < 1 { 1 } else { f.column }
+    let end_line = if f.end_line < start_line { start_line } else { f.end_line }
     let region : Map[String, Json] = Map([])
-    region.set("startLine", Json::number(f.line.to_double()))
-    region.set("startColumn", Json::number(f.column.to_double()))
-    region.set("endLine", Json::number(f.end_line.to_double()))
-    region.set("endColumn", Json::number(f.end_column.to_double()))
+    region.set("startLine", Json::number(start_line.to_double()))
+    region.set("startColumn", Json::number(start_col.to_double()))
+    region.set("endLine", Json::number(end_line.to_double()))
+    if end_line > start_line || f.end_column > start_col {
+      let end_col = if f.end_column < 1 { 1 } else { f.end_column }
+      region.set("endColumn", Json::number(end_col.to_double()))
+    }
     let phys : Map[String, Json] = Map([])
     phys.set("artifactLocation", Json::object(artifact))
     phys.set("region", Json::object(region))

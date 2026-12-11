@@ -191,6 +191,7 @@ keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
 entropy = 3.2
 severity = "critical"
 category = "vcs"
+validator = "github-crc32"
 tags = ["vcs", "github"]
 
 [[rules]]
@@ -391,6 +392,7 @@ keywords = ["eyJ"]
 entropy = 3.5
 severity = "medium"
 category = "auth"
+validator = "jwt-header"
 tags = ["auth", "jwt"]
 
 [[rules]]

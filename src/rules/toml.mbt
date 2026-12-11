@@ -357,13 +357,50 @@ fn parse_double_simple(s : String, line : Int32) -> Double raise RuleError {
 }
 
 ///|
+fn TomlCursor::skip_balanced(
+  self : TomlCursor,
+  open_ch : Int32,
+  close_ch : Int32,
+) -> Unit raise RuleError {
+  let start_line = self.line
+  let mut depth = 0
+  while !self.eof() {
+    let ch = self.peek()
+    if ch == 34 || ch == 39 {
+      let _ = self.read_string()
+    } else if ch == 35 {
+      while !self.eof() && self.peek() != 10 {
+        let _ = self.advance()
+      }
+    } else if ch == open_ch {
+      depth = depth + 1
+      let _ = self.advance()
+    } else if ch == close_ch {
+      depth = depth - 1
+      let _ = self.advance()
+      if depth <= 0 {
+        return
+      }
+    } else {
+      let _ = self.advance()
+    }
+  }
+  raise TomlParseError(
+    line=start_line,
+    message="unterminated composite TOML value",
+  )
+}
+
+///|
 fn TomlCursor::skip_unknown_value(self : TomlCursor) -> Unit raise RuleError {
   self.skip_ws_inline()
   let ch = self.peek()
   if ch == 34 || ch == 39 {
     let _ = self.read_string()
   } else if ch == 91 {
-    let _ = self.read_string_array()
+    self.skip_balanced(91, 93)
+  } else if ch == 123 {
+    self.skip_balanced(123, 125)
   } else {
     let _ = self.read_raw_token()
   }

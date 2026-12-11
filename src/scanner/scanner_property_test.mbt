@@ -435,3 +435,25 @@ test "prop_scanner: word-boundary \\b regex over UTF-16 surrogate pair Emoji pre
   assert_eq(hits[0].secret, sec)
   assert_eq(text[hits[0].start_offset:hits[0].end_offset].to_owned(), sec)
 }
+
+///|
+test "prop_scanner: diff hunk survives deleted SQL `-- ` (`--- `) and added `++ ` (`+++ `) lines" {
+  let scanner = @scanner.Scanner::default()
+  let k1 = "AKIA" + "4X9K2M7Q8V3N6P5R"
+  let diff = "diff --git a/db/migrate.sql b/db/migrate.sql\n" +
+    "--- a/db/migrate.sql\t2026-12-11 00:00:00 +0800\n" +
+    "+++ b/db/migrate.sql\t2026-12-11 00:01:00 +0800\n" +
+    "@@ -1,3 +1,4 @@\n" +
+    "--- old SQL comment removed\n" +
+    "+++ added banner line\n" +
+    " SELECT 1;\n" +
+    "+SET aws_key = '" +
+    k1 +
+    "';\n" +
+    " SELECT 2;\n"
+  let findings = scanner.scan_diff(diff)
+  assert_eq(findings.length(), 1)
+  assert_eq(findings[0].file, "db/migrate.sql")
+  assert_eq(findings[0].line, 3)
+  assert_eq(findings[0].secret, k1)
+}
