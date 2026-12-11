@@ -115,7 +115,7 @@
       m_latency: "本地扫描耗时",
       m_rules: "检测规则",
       compat_title: "当前浏览器暂不支持 WebAssembly GC + JS String Builtins",
-      compat_hint: "请升级至 Chrome 130+ / Edge 130+ / Firefox 134+ / Safari 18.2+，或直接使用零依赖单文件 Native CLI：",
+      compat_hint: "请升级至 Chrome 130+ / Edge 130+ / Firefox 134+ / Safari 18.2+，或直接使用单文件 Native CLI：",
       presets_label: "预设演练场景：",
       preset_incident: "🔥 故障日志 + PEM 私钥 + URL 编码",
       preset_k8s: "☸️ K8s Secret（Base64 嵌套泄露）",

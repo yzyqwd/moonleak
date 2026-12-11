@@ -4,9 +4,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [**Live Zero-Upload WASM Playground ↗**](https://yzyqwd.github.io/moonleak/)
 
+[![CI](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml/badge.svg)](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml)
+[![Playground](https://github.com/yzyqwd/moonleak/actions/workflows/pages.yml/badge.svg)](https://yzyqwd.github.io/moonleak/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.com/)
-[![Status](https://img.shields.io/badge/status-Active%20Development-brightgreen.svg)](#roadmap)
 
 ---
 
@@ -16,12 +17,12 @@ Modern developers and AI agents face two converging security risks:
 1. **Repository Secret Leaks**: API keys (OpenAI, Anthropic, Gemini, AWS, GitHub, Mooncakes), private keys, JWTs, and database URLs accidentally committed to Git.
 2. **AI Prompt Privacy Exposure**: Sensitive credentials and PII (emails, phone numbers, IDs, tokens) pasted into LLMs inside logs, configs, and code snippets.
 
-**MoonLeak** solves both with a single zero-dependency pure MoonBit core:
-- **Aho-Corasick Flat-DFA Pre-filtering**: $O(1)$/char ASCII-128 DFA transition table + local windowed regex matching achieves **70x–106x** end-to-end speedup over unfiltered scans.
+**MoonLeak** solves both with a pure MoonBit core (using only official `moonbitlang/*` packages — zero third-party or C-library dependencies):
+- **Aho-Corasick Flat-DFA Pre-filtering**: `O(1)`/char ASCII-128 DFA transition table + local windowed regex matching achieves **70x–106x** end-to-end speedup over unfiltered scans.
 - **100% Gitleaks TOML Rule Compatibility**: Zero-edit compilation of all **222/222** rules in the official `gitleaks.toml` (with RE2 preprocessor, `AND`/`OR` allowlists, path-only rules, and default capture-group parity).
 - **Shannon Entropy, Structural Validators & Nested Decoding**: Offline GitHub IEEE CRC32 & JWT header verification, Base64/Base64URL and URL `%XX` nested secret decoding, and template/placeholder suppression (`${VAR}`, `{{...}}`).
 - **Hardened Reversible AI Vault (`redact` / `restore` / `StreamRestorer`)**: Replaces secrets/PII with semantic placeholders (`{{MOONLEAK_OPENAI_API_KEY_1}}`), restores them losslessly across arbitrary LLM SSE token chunks, tolerates benign LLM formatting drift (`{{ moonleak_... }}`) while staying strictly Fail-Open on unknown IDs, and supports encrypted-at-rest CLI vaults (`MOONLEAK_VAULT_KEY` via PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256, `0600` mode, `--delete-vault`).
-- **SARIF 2.1.0 & Native CLI**: Single-binary scanner for CI/CD gates, zero-dependency Git Unified Diff `stdin` pipes, pre-commit hooks, and GitHub Code Scanning integration.
+- **SARIF 2.1.0 & Native CLI**: Single-binary scanner for CI/CD gates, `libgit2`-free Git Unified Diff `stdin` pipes, pre-commit hooks, and GitHub Code Scanning integration.
 - **Zero-Upload Browser WASM Playground**: `126.2 KB` gzipped `wasm-gc` core (`0` external requests) running 100% locally in the browser with live streaming restoration.
 
 ---
@@ -32,18 +33,18 @@ Modern developers and AI agents face two converging security risks:
 Input (Text / Files / Git Unified Diff)
    │
    ▼
-[Gitleaks TOML Rules + Built-in Rules] ──▶ Rule Compiler (RE2 Preprocessor)
+[Gitleaks TOML Rules + 44 Built-in Rules] ──▶ Rule Compiler (TOML + RE2 Preprocessor)
    │
    ▼
 Multi-Stage Pipeline (Pure MoonBit Core: Native / Wasm-GC / JS)
-   ├─ 1. Aho-Corasick Pre-filter (src/ac)
-   ├─ 2. Linear-time Regex Matcher (ReDoS-safe)
-   ├─ 3. Shannon Entropy Analyzer (src/entropy)
-   ├─ 4. Allowlist & Context Filter (src/scanner)
-   └─ 5. Nested Encoding Decoder (Base64 / URL)
+   ├─ 1. Flat ASCII-128 DFA Aho-Corasick Pre-filter (src/ac, O(1)/char)
+   ├─ 2. Local-Window Linear-time Regex & PEM Block Span Extension (src/scanner)
+   ├─ 3. Shannon Entropy & Template/Placeholder Filter (src/entropy)
+   ├─ 4. Global & Rule Allowlists (OR/AND) + Offline Validators (GitHub CRC32 / JWT)
+   └─ 5. Nested Encoding Decoder (Base64 / Base64URL / URL %XX)
    │
-   ├──▶ Reporter (ANSI / JSON / SARIF 2.1.0) ──▶ Native CLI (cmd/cli)
-   └──▶ Reversible Vault (redact ↔ restore)  ──▶ Zero-Upload WASM Playground (web/)
+   ├──▶ Reporter (ANSI / JSON / SARIF 2.1.0)    ──▶ Native CLI + Encrypted Vault (cmd/cli)
+   └──▶ Reversible Vault & StreamRestorer       ──▶ Zero-Upload WASM Playground (web/playground/)
 ```
 
 ---
@@ -140,7 +141,7 @@ let restored = vault.restore(llm_reply)
 | AC Prefilter Ablation (`256 KB` clean / dirty) | **106.7x** (`24.4 ms` vs `2,607 ms`) / **70.7x** (`38.2 ms` vs `2,703 ms`) | — |
 | Wasm-GC Core Size (`cmd/wasm`) | **126.2 KB gzip-9** (`334.4 KB` raw, 0 non-string imports) | Not supported |
 | Wasm-GC In-Process Latency (`100 KB`) | **2.0 ms** scan (`46.3 MB/s`) · **2.7 ms** redact · **0.32 ms** 100-chunk stream restore | Not supported |
-| Dual-Target Test Suite (`wasm-gc` & `native`) | **227 / 227 passing** (unit + catalog + crypto + deterministic property tests) | — |
+| Dual-Target Test Suite (`wasm-gc` & `native`) | **230 / 230 passing** (unit + catalog + crypto + deterministic property tests) | — |
 
 ---
 
@@ -153,7 +154,7 @@ let restored = vault.restore(llm_reply)
 - [x] **M5 (Week 3)**: Base64/URL nested secret decoding, offline GitHub CRC32 / JWT structural validation, `RedactPolicy`, `StreamRestorer`, CLI `stdin` pipes, encrypted-at-rest Vault & tolerant drift restoration
 - [x] **M6 (Week 4)**: Automated 240-sample categorized parity suite (`tests/fixtures/parity_suite.py`) verifying 100% built-in accuracy & 100% category parity with Gitleaks v8.30.1
 - [x] **M7 (Week 5)**: Zero-upload browser WASM Playground (`cmd/wasm` + `web/playground`, 126.2 KB gzip) deployed on GitHub Pages with live streaming restoration
-- [x] **M8 (Week 6)**: Same-host vs-Gitleaks throughput & AC ablation benchmark (`bench/`), deterministic property tests (**227 tests**), GitHub Action & pre-commit templates *(final `v1.0.0` release tag & `mooncakes.io` publish queued)*
+- [x] **M8 (Week 6)**: Same-host vs-Gitleaks throughput & AC ablation benchmark (`bench/`), deterministic property tests (**230 tests**), GitHub Action & pre-commit templates *(ready for `v1.0.0` release & `mooncakes.io` publication)*
 
 ---
 
