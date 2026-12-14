@@ -129,6 +129,8 @@ moon run cmd/cli -- rules --pii
 ```
 
 > Ready-to-use CI & Git hook templates are provided in [`examples/github-action-sarif.yml`](examples/github-action-sarif.yml) and [`examples/pre-commit-hook.sh`](examples/pre-commit-hook.sh).
+>
+> **Security Note & Known Limitation (`restore` without `--map`)**: Always pass `--map <map.json>` whenever you need verified Vault-to-document binding or `--delete-vault`. Without `--map`, two different files sharing the exact same redacted template (e.g. `{"owner":"{{MOONLEAK_PII_EMAIL_1}}","timeout":30}`) cannot be distinguished by placeholder IDs alone — MoonLeak strictly blocks `--delete-vault` in mapless and AI-edited best-effort modes to prevent vault loss, and reserves automatic vault deletion strictly for cryptographically verified `--map` exact-snapshot restores. Similarly, `moonleak repro` requires explicit `--expect-sig <regex>` by default (`--auto-sig` is experimental).
 
 ### Library Usage (MoonBit)
 

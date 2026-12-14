@@ -1,6 +1,6 @@
 name = "yzyqwd/moonleak"
 
-version = "0.1.0"
+version = "0.2.0"
 
 description = "High-performance secret scanner & reversible AI PII/secret redaction engine in pure MoonBit (Gitleaks TOML compatible, SARIF 2.1.0, Native CLI & zero-upload WASM Playground)"
 

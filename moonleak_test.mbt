@@ -1,6 +1,6 @@
 ///|
 test "version returns semver string" {
-  assert_eq(@moonleak.version(), "0.1.0")
+  assert_eq(@moonleak.version(), "0.2.0")
 }
 
 ///|

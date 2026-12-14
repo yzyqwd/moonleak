@@ -30,7 +30,7 @@ def main() -> int:
     gz = gzip.compress(data, compresslevel=9)
     meta = {
         "target": "wasm-gc",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "raw_bytes": len(data),
         "raw_kb": round(len(data) / 1024.0, 2),
         "gzip_bytes": len(gz),

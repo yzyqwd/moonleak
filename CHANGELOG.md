@@ -4,6 +4,8 @@ All notable changes to **MoonLeak** are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 - **Bidirectional UTF-8 / UTF-16 Coordinate Mapping (`src/sourcemap`)**:
   - `RedactionMap`, `LineTable`, `TextSpan`, `MapSegment`, and `MapOutcome` with exact offset and 1-based `(line, column)` mapping in both UTF-16 code units (JS/LSP/MoonBit `String`) and UTF-8 bytes (Rust/Python/compilers).
@@ -30,7 +32,11 @@ All notable changes to **MoonLeak** are documented in this file.
 - **Input-Side Streaming Redactor (`StreamRedactor`)**:
   - Line-framed and multi-line PEM-block-aware `Engine::stream_redactor()` with strict bounded-memory rejection (`LineTooLong` / `BlockTooLong`, never leaking truncated raw fragments) and shared `Vault` deduplication.
 - **Cross-Platform Release Workflow (`.github/workflows/release.yml`)**:
-  - Automated Linux x64, macOS arm64, Windows x64 native CLI + WASM-GC release pipeline on `v*` tags.
+  - Automated Linux x64, macOS arm64, Windows x64 native CLI + WASM-GC release pipeline with SHA-256 checksums on `v*` tags (explicitly passing `GH_REPO` so `gh release create` works without repository checkout).
+
+### Known Limitations (v0.2.0)
+- **Mapless `restore`**: Restoring without `--map <map.json>` cannot cryptographically distinguish two different files whose redacted outputs share identical placeholder templates (e.g. `{{MOONLEAK_PII_EMAIL_1}}`). While `--delete-vault` is strictly blocked without a verified `--map` (preventing accidental vault deletion), always pass `--map <map.json>` whenever verified ownership restoration is required.
+- **`repro --auto-sig`**: Explicit `--expect-sig <regex>` is required by default for reliable fault reproduction; `--auto-sig` is an opt-in experimental mode.
 
 ## [0.1.0] - 2026-12-10
 

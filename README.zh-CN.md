@@ -129,6 +129,8 @@ moon run cmd/cli -- rules --pii
 ```
 
 > 开箱即用的 CI 与 Git 钩子模板见 [`examples/github-action-sarif.yml`](examples/github-action-sarif.yml) 与 [`examples/pre-commit-hook.sh`](examples/pre-commit-hook.sh)。
+>
+> **安全说明与已知限制（无 `--map` 恢复）**：凡是需要可靠校验 Vault 归属或启用 `--delete-vault` 的恢复操作，**应始终同时携带 `--map <map.json>`**。不提供 `--map` 时，两份模板完全相同的脱敏文件（如 `{"owner":"{{MOONLEAK_PII_EMAIL_1}}","timeout":30}`）无法仅凭占位符编号区分归属——MoonLeak 已在无 `--map` 与 AI 编辑尽力恢复模式下严格禁用 `--delete-vault` 避免误删 Vault，仅在携带 `--map` 且通过原文摘要完整验证时才允许自动销毁 Vault。此外，`moonleak repro` 首版默认强制要求显式 `--expect-sig <regex>`，自动签名仅通过 `--auto-sig` 作为实验能力提供。
 
 ### MoonBit 库调用
 
