@@ -36,7 +36,7 @@ DEFAULT_CLI = (
     / "build"
     / "cmd"
     / "cli"
-    / ("cli.exe" if os.name == "nt" else "cli")
+    / "cli.exe"
 )
 
 

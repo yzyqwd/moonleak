@@ -30,6 +30,23 @@ pub fn Engine::rule_count(Self) -> Int32
 pub fn Engine::ruleset(Self) -> @rules.CompiledRuleset
 pub fn Engine::scan(Self, String, file? : String) -> Array[@scanner.Finding]
 pub fn Engine::scan_diff(Self, String) -> Array[@scanner.Finding]
+pub fn Engine::stream_redactor(Self, file? : String, strategy? : @vault.RedactStrategy, max_line_chars? : Int32, max_block_chars? : Int32) -> StreamRedactor
+
+pub struct StreamRedactor {
+  engine : Engine
+  vault : @vault.Vault
+  file : String
+  max_line_chars : Int32
+  max_block_chars : Int32
+  mut pending : String
+  mut in_pem_block : Bool
+  mut block_buf : String
+  mut redacted_count : Int32
+}
+pub fn StreamRedactor::finish(Self) -> String
+pub fn StreamRedactor::push(Self, String) -> String
+pub fn StreamRedactor::redacted_count(Self) -> Int32
+pub fn StreamRedactor::vault(Self) -> @vault.Vault
 
 // Type aliases
 

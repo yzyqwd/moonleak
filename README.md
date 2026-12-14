@@ -1,8 +1,8 @@
 # MoonLeak
 
-**High-performance secret scanner & reversible AI privacy redaction engine written in pure MoonBit.**
+**Syntax-preserving secret scanner, bidirectional coordinate-mapping & reversible AI privacy redaction engine written in pure MoonBit.**
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [**Live Zero-Upload WASM Playground ↗**](https://yzyqwd.github.io/moonleak/)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Changelog](CHANGELOG.md) | [**Live Zero-Upload WASM Playground ↗**](https://yzyqwd.github.io/moonleak/)
 
 [![CI](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml/badge.svg)](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml)
 [![Playground](https://github.com/yzyqwd/moonleak/actions/workflows/pages.yml/badge.svg)](https://yzyqwd.github.io/moonleak/)
@@ -13,17 +13,23 @@
 
 ## Why MoonLeak?
 
-Modern developers and AI agents face two converging security risks:
+Modern developers and AI agents face three converging privacy & engineering risks:
 1. **Repository Secret Leaks**: API keys (OpenAI, Anthropic, Gemini, AWS, GitHub, Mooncakes), private keys, JWTs, and database URLs accidentally committed to Git.
 2. **AI Prompt Privacy Exposure**: Sensitive credentials and PII (emails, phone numbers, IDs, tokens) pasted into LLMs inside logs, configs, and code snippets.
+3. **Syntax Breakage & Diagnostic Coordinate Drift After Redaction**: Naive redaction turns YAML `api_key: sk-...` into unparseable `api_key: {{MOONLEAK_...}}` (`ConstructorError`) or mutates `[REDACTED:...]` into YAML lists, while folding multi-line PEM blocks or changing token lengths shifts every downstream line/column reported by linters, compilers, or LLMs.
 
-**MoonLeak** solves both with a pure MoonBit core (using only official `moonbitlang/*` packages — zero third-party or C-library dependencies):
+**MoonLeak** solves all three with a pure MoonBit core (using only official `moonbitlang/*` packages — zero third-party or C-library dependencies):
 - **Aho-Corasick Flat-DFA Pre-filtering**: `O(1)`/char ASCII-128 DFA transition table + local windowed regex matching achieves **70x–106x** end-to-end speedup over unfiltered scans.
 - **100% Gitleaks TOML Rule Compatibility**: Zero-edit compilation of all **222/222** rules in the official `gitleaks.toml` (with RE2 preprocessor, `AND`/`OR` allowlists, path-only rules, and default capture-group parity).
 - **Shannon Entropy, Structural Validators & Nested Decoding**: Offline GitHub IEEE CRC32 & JWT header verification, Base64/Base64URL and URL `%XX` nested secret decoding, and template/placeholder suppression (`${VAR}`, `{{...}}`).
-- **Hardened Reversible AI Vault (`redact` / `restore` / `StreamRestorer`)**: Replaces secrets/PII with semantic placeholders (`{{MOONLEAK_OPENAI_API_KEY_1}}`), restores them losslessly across arbitrary LLM SSE token chunks, tolerates benign LLM formatting drift (`{{ moonleak_... }}`) while staying strictly Fail-Open on unknown IDs, and supports encrypted-at-rest CLI vaults (`MOONLEAK_VAULT_KEY` via PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256, `0600` mode, `--delete-vault`).
-- **SARIF 2.1.0 & Native CLI**: Single-binary scanner for CI/CD gates, `libgit2`-free Git Unified Diff `stdin` pipes, pre-commit hooks, and GitHub Code Scanning integration.
-- **Zero-Upload Browser WASM Playground**: `126.2 KB` gzipped `wasm-gc` core (`0` external requests) running 100% locally in the browser with live streaming restoration.
+- **Syntax-Preserving Redaction & Bidirectional UTF-8 / UTF-16 SourceMap (`src/sourcemap`)**:
+  - Limited **JSON & YAML syntax preservation** (`--syntax auto|yaml|json|plain`) keeps redacted configs parseable and type-safe under real parsers, while `restore --map` strips syntax-added quotes losslessly.
+  - Exact bidirectional **UTF-16 (JS/LSP)** & **UTF-8 (Rust/Python/Compiler)** coordinate mapping across multi-line PEM folds, CJK, 4-byte Emoji, and CRLF/LF.
+  - **Zero silent misalignment**: explicitly rejects queries inside placeholders (`InsideRedacted`), crossing redacted boundaries (`SpansRedacted`), splitting UTF-16 surrogate pairs or UTF-8 multi-byte characters (`InvalidBoundary`), out-of-bounds spans, or tampered snapshots (`VersionMismatch` via SHA-256 digests). `RedactionMap` JSON never stores raw secrets.
+  - **Formally verified kernel (`src/sourcemap/core`)**: 10 core interval, round-trip, length-preservation, and no-silent-misalignment theorems proved by **Z3 via `moon prove`** in GitHub Actions CI (`10/10 goals proved`).
+- **Hardened Reversible AI Vault & Dual-Side Streaming (`StreamRedactor` / `StreamRestorer`)**: Line-framed & PEM-block-aware input streaming (`StreamRedactor`), arbitrary-chunk SSE output restoration (`StreamRestorer`) with tolerant LLM drift normalization, and encrypted-at-rest CLI vaults (`MOONLEAK_VAULT_KEY` via PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256, mode `0600`, `--delete-vault`).
+- **SARIF 2.1.0 & Native CLI**: Single-binary scanner (`scan` / `diff` / `redact` / `locate` / `restore` / `rules` / `demo`), `libgit2`-free Git Unified Diff `stdin` pipes, pre-commit hooks, and GitHub Code Scanning integration.
+- **Zero-Upload Browser WASM Playground**: `132.5 KB` gzipped `wasm-gc` core (`0` external requests) running 100% locally in the browser with **dual-pane synchronized diagnostic highlighting**, syntax-preserving YAML/JSON redaction, and live streaming restoration.
 
 ---
 
@@ -43,8 +49,9 @@ Multi-Stage Pipeline (Pure MoonBit Core: Native / Wasm-GC / JS)
    ├─ 4. Global & Rule Allowlists (OR/AND) + Offline Validators (GitHub CRC32 / JWT)
    └─ 5. Nested Encoding Decoder (Base64 / Base64URL / URL %XX)
    │
-   ├──▶ Reporter (ANSI / JSON / SARIF 2.1.0)    ──▶ Native CLI + Encrypted Vault (cmd/cli)
-   └──▶ Reversible Vault & StreamRestorer       ──▶ Zero-Upload WASM Playground (web/playground/)
+   ├──▶ Reporter (ANSI / JSON / SARIF 2.1.0)             ──▶ Native CLI + Encrypted Vault (cmd/cli)
+   ├──▶ Syntax-Preserving SourceMap & Formal Kernel      ──▶ `locate` / `restore --map` (src/sourcemap{,/core})
+   └──▶ Vault, StreamRedactor & StreamRestorer           ──▶ Dual-Pane WASM Playground (web/playground/)
 ```
 
 ---
@@ -60,15 +67,19 @@ moonleak/
 │   ├── entropy/            # Shannon entropy & placeholder filter
 │   ├── rules/              # Gitleaks TOML parser & RE2 compatibility layer
 │   ├── scanner/            # Multi-stage scan engine & Git diff parser
-│   ├── vault/              # Reversible AI redaction vault (redact/restore)
+│   ├── sourcemap/          # Bidirectional UTF-8/UTF-16 mapping, JSON/YAML syntax preservation
+│   │   └── core/           # Pure interval contract kernel formally verified by `moon prove` + Z3
+│   ├── vault/              # Reversible AI redaction vault (redact/restore/StreamRestorer)
 │   └── reporter/           # ANSI terminal, JSON & SARIF 2.1.0 reporters
 ├── cmd/
-│   ├── cli/                # Native CLI entrypoint
-│   └── wasm/               # WASM bridge exports for browser Playground
-├── web/playground/         # Zero-upload browser AI redaction Playground
+│   ├── cli/                # Native CLI entrypoint (`scan`, `diff`, `redact`, `locate`, `restore`)
+│   └── wasm/               # WASM bridge exports for dual-pane browser Playground
+├── web/playground/         # Zero-upload browser AI redaction & diagnostic traceability Playground
 ├── rules/                  # Built-in Gitleaks-compatible TOML rulesets
 ├── examples/               # Ready-to-use GitHub Action SARIF & Git pre-commit hook
-├── tests/fixtures/         # 240-sample categorized Gitleaks parity suite
+├── tests/
+│   ├── fixtures/           # 240-sample categorized Gitleaks parity suite
+│   └── sourcemap_eval/     # Independent Python json / PyYAML / Node.js verification suite
 ├── bench/                  # Reproducible throughput (MB/s), ablation & WASM benchmarks
 └── docs/                   # Proposal, architecture & design docs
 ```
@@ -89,11 +100,18 @@ moon run cmd/cli -- scan . --format sarif --output results.sarif
 # Scan a Git Unified Diff directly from stdin (added lines only)
 git diff --cached | moon run cmd/cli -- diff - --fail-on-leak
 
-# Redact logs with an encrypted-at-rest Vault (PBKDF2 + ChaCha20 + HMAC-SHA256, mode 0600),
-# then restore LLM replies losslessly and burn the vault after use
+# Syntax-preserving redaction + bidirectional RedactionMap + encrypted Vault
 export MOONLEAK_VAULT_KEY="your-local-session-passphrase"
-moon run cmd/cli -- redact incident.log --pii --vault session.vault.json --output sanitized.log
-moon run cmd/cli -- restore llm_reply.txt --vault session.vault.json --delete-vault
+moon run cmd/cli -- redact config.yaml --syntax auto --pii \
+  --vault session.vault.json --map config.map.json --output sanitized.yaml
+
+# Trace a linter/LLM diagnostic span on sanitized.yaml back to exact original coordinates
+moon run cmd/cli -- locate --map config.map.json --view sanitized.yaml \
+  --line 8 --col 12 --end-line 8 --end-col 19 --encoding utf16 --format json
+
+# Restore losslessly (automatically strips syntax-added quotes) and burn the vault
+moon run cmd/cli -- restore sanitized.yaml --vault session.vault.json \
+  --map config.map.json --delete-vault
 
 # List all active detection rules (40 credential rules + 4 optional PII rules)
 moon run cmd/cli -- rules --pii
@@ -110,10 +128,14 @@ let engine = @moonleak.Engine::default(include_pii=true)
 let findings = engine.scan(raw_log, file="incident.log")
 let sarif = engine.report(findings, format=Sarif)
 
-// 2. Reversible AI redaction (safe to paste into an LLM)
-let (redacted, vault) = engine.redact(raw_log, file="incident.log")
-// ... send `redacted` to LLM and receive `llm_reply` ...
-let restored = vault.restore(llm_reply)
+// 2. Syntax-preserving redaction + bidirectional diagnostic coordinate mapping
+let (redacted, vault, rmap) = engine.redact_with_map(raw_yaml, file="cfg.yaml", syntax=Auto)
+let outcome = rmap.locate_view_line_col(8, 12, 8, 19, encoding=Utf16, view_text=Some(redacted))
+let restored = rmap.restore(redacted, vault) // 100% byte-for-byte lossless
+
+// 3. Input-side streaming redaction for JSONL / log pipes + streaming restoration
+let sr = engine.stream_redactor()
+let safe_chunk = sr.push(incoming_chunk) + sr.finish()
 ```
 
 ---
@@ -139,22 +161,31 @@ let restored = vault.restore(llm_reply)
 | 240-Fixture Parity (built-in 40 rules) | **100.00% Recall** (`120/120`) · **0.00% FPR** (`0/120`) · **F1 100.00%** | — |
 | 240-Fixture Parity (shared 222 `gitleaks.toml`) | **76.67% Recall** (`92/120`, 100% category parity) · **0.83% FPR** (`1/120`) | 76.67% Recall (`92/120`) · 3.33% FPR (`4/120`) |
 | AC Prefilter Ablation (`256 KB` clean / dirty) | **106.7x** (`24.4 ms` vs `2,607 ms`) / **70.7x** (`38.2 ms` vs `2,703 ms`) | — |
-| Wasm-GC Core Size (`cmd/wasm`) | **126.2 KB gzip-9** (`334.4 KB` raw, 0 non-string imports) | Not supported |
+| Wasm-GC Core Size (`cmd/wasm`) | **132.5 KB gzip-9** (`354.4 KB` raw, includes full SourceMap & 0 non-string imports) | Not supported |
 | Wasm-GC In-Process Latency (`100 KB`) | **2.0 ms** scan (`46.3 MB/s`) · **2.7 ms** redact · **0.32 ms** 100-chunk stream restore | Not supported |
-| Dual-Target Test Suite (`wasm-gc` & `native`) | **230 / 230 passing** (unit + catalog + crypto + deterministic property tests) | — |
+| Dual-Target Test Suite (`wasm-gc` & `native`) | **244 / 244 passing** (unit + catalog + crypto + sourcemap + streaming + property tests) | — |
+| Formal Verification (`moon prove` + Z3 in CI) | **10 / 10 goals proved** (`src/sourcemap/core`: round-trip, length, monotonicity, boundary safety) | — |
+
+### Independent External-Parser & Coordinate-Mapping Verification
+
+> Reproducible via `python tests/sourcemap_eval/eval_sourcemap.py` ([`tests/sourcemap_eval/README.md`](tests/sourcemap_eval/README.md)) and executed automatically on every CI push using real **Python `json`**, **PyYAML 6.0.3**, and **Node.js `JSON.parse`**.
+
+| Verification Dimension | Baseline (Plain / Naive) | MoonLeak (`--syntax` + `RedactionMap`) |
+| :--- | ---: | ---: |
+| Valid & Type-Safe Redacted YAML/JSON (24 configs) | 15 / 24 (62.5%) | **24 / 24 (100.0%)** |
+| Lossless `restore --map` Byte-for-Byte Fidelity | — | **19 / 19 (100.0%)** |
+| Diagnostic Coordinate Recovery (16 docs × UTF-16 & UTF-8) | 8 / 32 (25.0%) | **32 / 32 (100.0%)** |
+| Silent Misalignments | 24 / 32 | **0** |
+| Strict Boundary Rejection (10 adversarial queries) | — | **10 / 10 (100.0%)** |
 
 ---
 
 ## Roadmap
 
-- [x] **M1 (Week 1)**: Pure MoonBit flat-DFA Aho-Corasick automaton (`src/ac`) & Shannon entropy engine (`src/entropy`)
-- [x] **M2 (Week 1)**: Gitleaks TOML rule compiler (`src/rules`, 222/222 official rules) & core scanning pipeline (`src/scanner`) with 44 built-in rules
-- [x] **M3 (Week 2)**: Reversible AI Vault (`src/vault`) & ANSI / JSON / SARIF 2.1.0 reporters (`src/reporter`)
-- [x] **M4 (Week 2)**: Native CLI (`cmd/cli`), root `Engine` facade, Git Unified Diff scanning & dual-target CI
-- [x] **M5 (Week 3)**: Base64/URL nested secret decoding, offline GitHub CRC32 / JWT structural validation, `RedactPolicy`, `StreamRestorer`, CLI `stdin` pipes, encrypted-at-rest Vault & tolerant drift restoration
-- [x] **M6 (Week 4)**: Automated 240-sample categorized parity suite (`tests/fixtures/parity_suite.py`) verifying 100% built-in accuracy & 100% category parity with Gitleaks v8.30.1
-- [x] **M7 (Week 5)**: Zero-upload browser WASM Playground (`cmd/wasm` + `web/playground`, 126.2 KB gzip) deployed on GitHub Pages with live streaming restoration
-- [x] **M8 (Week 6)**: Same-host vs-Gitleaks throughput & AC ablation benchmark (`bench/`), deterministic property tests (**230 tests**), GitHub Action & pre-commit templates *(ready for `v1.0.0` release & `mooncakes.io` publication)*
+- [x] **M1–M4**: Flat-DFA Aho-Corasick (`src/ac`), Shannon entropy (`src/entropy`), 222/222 Gitleaks TOML compiler (`src/rules`), scanning & Git Unified Diff engine (`src/scanner`), reversible `Vault`, SARIF 2.1.0 reporter, and Native CLI
+- [x] **M5–M6**: Nested Base64/URL decoding, offline GitHub CRC32 / JWT validators, `StreamRestorer`, encrypted-at-rest Vault (`PBKDF2+ChaCha20+HMAC-SHA256`, `0600`), tolerant drift restoration, and 240-fixture Gitleaks parity suite
+- [x] **M7–M8**: Zero-upload browser WASM Playground on GitHub Pages, same-host Gitleaks v8.30.1 throughput & AC ablation benchmarks, deterministic property tests, and GitHub Action / pre-commit templates
+- [x] **M9 (Route C Upgrade)**: Bidirectional UTF-8 / UTF-16 `RedactionMap` (`src/sourcemap`), limited JSON & YAML syntax preservation, `moonleak locate` CLI, formal verification kernel (`src/sourcemap/core`, `10/10` goals proved by Z3 in CI), independent external-parser verification suite (`Python json` + `PyYAML` + `Node.js`), dual-pane synchronized diagnostic highlighting in WASM Playground (`132.5 KB gzip-9`), input-side `StreamRedactor`, and cross-platform release workflow *(244/244 dual-target tests passing)*
 
 ---
 

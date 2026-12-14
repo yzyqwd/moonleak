@@ -81,7 +81,10 @@
     <section class="toolbar">
       <div class="presets">
         <span class="toolbar-label" data-i18n="presets_label">预设演练场景：</span>
-        <button class="btn btn-chip active" data-preset="incident" type="button" data-i18n="preset_incident">
+        <button class="btn btn-chip active" data-preset="sourcemap" type="button" data-i18n="preset_sourcemap">
+          🗺️ YAML 语法保持 + 多行 PEM 诊断回溯
+        </button>
+        <button class="btn btn-chip" data-preset="incident" type="button" data-i18n="preset_incident">
           🔥 故障日志 + PEM 私钥 + URL 编码
         </button>
         <button class="btn btn-chip" data-preset="k8s" type="button" data-i18n="preset_k8s">
@@ -100,6 +103,15 @@
         <label class="toggle">
           <input type="checkbox" id="opt-decode" checked />
           <span data-i18n="opt_decode">Base64 / URL 嵌套解码</span>
+        </label>
+        <label class="select-wrap">
+          <span data-i18n="opt_syntax">语法保持</span>
+          <select id="opt-syntax">
+            <option value="auto" selected data-i18n="syn_auto">Auto（自动检测）</option>
+            <option value="yaml">YAML</option>
+            <option value="json">JSON</option>
+            <option value="plain" data-i18n="syn_plain">Plain（纯文本）</option>
+          </select>
         </label>
         <label class="select-wrap">
           <span data-i18n="opt_strategy">策略</span>
@@ -164,8 +176,12 @@
               <h2 data-i18n="step2_title">安全脱敏结果（可放心发送给大模型）</h2>
             </div>
             <div class="btn-group">
+              <span class="tag-meta tag-enc" id="syntax-active-badge">syntax: auto</span>
               <button id="btn-copy-redacted" class="btn btn-ghost btn-sm" type="button" data-i18n="btn_copy">
                 📋 复制脱敏文本
+              </button>
+              <button id="btn-toggle-map" class="btn btn-ghost btn-sm" type="button">
+                🗺️ Map (<span id="map-seg-count">0</span>)
               </button>
               <button id="btn-toggle-vault" class="btn btn-ghost btn-sm" type="button">
                 📦 Vault (<span id="vault-count">0</span>)
@@ -173,7 +189,19 @@
             </div>
           </div>
           <div class="card-body">
+            <div class="select-hint" data-i18n="select_hint">
+              💡 提示：用鼠标在下方脱敏结果中框选任意文本，或点击下方「诊断坐标溯源」按钮，即可双栏同步高亮原文精确位置
+            </div>
             <pre id="redacted-output" class="code-preview redacted-preview"></pre>
+            <div id="map-drawer" class="vault-drawer hidden">
+              <div class="vault-drawer-head">
+                <span data-i18n="map_note">双向坐标源映射 RedactionMap（仅含偏移/行表/SHA-256 摘要，绝不存储明文密钥）</span>
+                <button id="btn-copy-map" class="btn btn-ghost btn-xs" type="button" data-i18n="btn_copy_map">
+                  复制 map.json
+                </button>
+              </div>
+              <pre id="map-json-view" class="vault-json"></pre>
+            </div>
             <div id="vault-drawer" class="vault-drawer hidden">
               <div class="vault-drawer-head">
                 <span data-i18n="vault_note">本地内存映射表（绝不上传网络，刷新即销毁）</span>
@@ -183,6 +211,41 @@
               </div>
               <pre id="vault-json-view" class="vault-json"></pre>
             </div>
+          </div>
+        </div>
+
+        <div class="card diag-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="step-num step-num-cyan">⇄</span>
+              <h2 data-i18n="diag_title">双栏诊断坐标溯源（UTF-16 / UTF-8 · 0 静默错位）</h2>
+            </div>
+            <div class="btn-group">
+              <label class="select-wrap">
+                <span data-i18n="diag_enc">编码</span>
+                <select id="opt-encoding">
+                  <option value="utf16" selected>UTF-16 (JS / LSP)</option>
+                  <option value="utf8">UTF-8 (Bytes / Compiler)</option>
+                </select>
+              </label>
+              <button id="btn-diag-clear" class="btn btn-ghost btn-xs" type="button" data-i18n="diag_clear">
+                清除高亮
+              </button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="diag-actions">
+              <button id="btn-diag-sample" class="btn btn-chip" type="button" data-i18n="diag_btn_sample">
+                🎯 回溯漂移诊断 Token
+              </button>
+              <button id="btn-diag-inside" class="btn btn-chip" type="button" data-i18n="diag_btn_inside">
+                🚫 占位符内部拒绝测试
+              </button>
+              <button id="btn-diag-spans" class="btn btn-chip" type="button" data-i18n="diag_btn_spans">
+                🚧 跨占位符边界拒绝测试
+              </button>
+            </div>
+            <div id="diag-result" class="diag-result diag-idle"></div>
           </div>
         </div>
 

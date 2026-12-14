@@ -1,5 +1,6 @@
 import {
   "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/sourcemap",
   "yzyqwd/moonleak/src/vault",
 }
 

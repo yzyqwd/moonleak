@@ -121,3 +121,53 @@ test "wasm bridge: full PEM private key block redacted without leaking body" {
     _ => fail("expected JSON object")
   }
 }
+
+///|
+test "wasm bridge: redact_with_map_json, locate_view_span_json, and restore_with_map_text" {
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let raw = "service: \"🚀网关\"\napi_key: " + key + "\ntimeout: BAD_INT\n"
+  let out = @wasm.redact_with_map_json(raw, false, true, "placeholder", "yaml")
+  assert_true(out.contains("\"ok\":true"))
+  assert_true(out.contains("\"syntax_mode\":\"yaml\""))
+  let parsed = @json.parse(out[:])
+  match parsed {
+    Object(m) => {
+      let redacted = match m.get("redacted") {
+        Some(String(s)) => s
+        _ => ""
+      }
+      let map_json = match m.get("map_json") {
+        Some(String(s)) => s
+        _ => ""
+      }
+      let vault_json = match m.get("vault_json") {
+        Some(String(s)) => s
+        _ => ""
+      }
+      // YAML syntax preservation wraps unquoted placeholder in double quotes
+      assert_true(
+        redacted.contains("\"" + "{{MOONLEAK_OPENAI_API_KEY_1}}" + "\""),
+      )
+      // RedactionMap JSON must never leak the raw secret
+      assert_false(map_json.contains(key))
+      // Locate `BAD_INT` on line 3 back to exact original coordinates
+      let loc = @wasm.locate_view_line_col_json(
+        map_json, 3, 10, 3, 17, "utf16", redacted,
+      )
+      assert_true(loc.contains("\"status\":\"exact\""))
+      assert_true(loc.contains("\"start_line\":3"))
+      assert_true(loc.contains("\"start_column\":10"))
+      // Locate inside the redacted placeholder must reject (zero silent misalignment)
+      let rej = @wasm.locate_view_line_col_json(
+        map_json, 2, 15, 2, 20, "utf16", redacted,
+      )
+      assert_true(rej.contains("\"status\":\"inside_redacted\""))
+      // Lossless syntax-aware restore strips added outer quotes
+      assert_eq(
+        @wasm.restore_with_map_text(redacted, map_json, vault_json),
+        raw,
+      )
+    }
+    _ => fail("expected JSON object")
+  }
+}

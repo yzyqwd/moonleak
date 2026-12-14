@@ -2,9 +2,17 @@
 package "yzyqwd/moonleak/cmd/wasm"
 
 // Values
+pub fn locate_view_line_col_json(String, Int32, Int32, Int32, Int32, String, String) -> String
+
+pub fn locate_view_span_json(String, Int32, Int32, String, String) -> String
+
 pub fn redact_json(String, Bool, Bool, String) -> String
 
+pub fn redact_with_map_json(String, Bool, Bool, String, String) -> String
+
 pub fn restore_text(String, String) -> String
+
+pub fn restore_with_map_text(String, String, String) -> String
 
 pub fn rule_count(Bool) -> Int32
 

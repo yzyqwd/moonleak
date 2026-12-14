@@ -47,7 +47,7 @@ jobs:
         run: |
           moon build --target native --release cmd/cli
           python3 -m pip install --quiet pyyaml
-          python3 tests/sourcemap_eval/eval_sourcemap.py _build/native/release/build/cmd/cli/cli
+          python3 tests/sourcemap_eval/eval_sourcemap.py _build/native/release/build/cmd/cli/cli.exe
 
       - name: Build release Wasm-GC Playground core
         run: moon build --target wasm-gc --release cmd/wasm

@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-native:
+    name: Build Native CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            ext: ""
+          - os: macos-latest
+            target: macos-arm64
+            ext: ""
+          - os: windows-latest
+            target: windows-x64
+            ext: ".exe"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MoonBit toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Setup MoonBit toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          echo "$env:USERPROFILE\.moon\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Update registry & run tests
+        shell: bash
+        run: |
+          moon update
+          moon test --target native
+
+      - name: Build release native CLI
+        shell: bash
+        run: |
+          moon build --target native --release cmd/cli
+          mkdir -p dist
+          cp _build/native/release/build/cmd/cli/cli.exe "dist/moonleak-${{ matrix.target }}${{ matrix.ext }}"
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            chmod +x "dist/moonleak-${{ matrix.target }}${{ matrix.ext }}"
+          fi
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonleak-${{ matrix.target }}
+          path: dist/moonleak-${{ matrix.target }}${{ matrix.ext }}
+
+  build-wasm:
+    name: Build Release WASM-GC Core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build release wasm-gc artifact
+        run: |
+          moon update
+          moon build --target wasm-gc --release cmd/wasm
+          mkdir -p dist
+          cp _build/wasm-gc/release/build/cmd/wasm/wasm.wasm dist/moonleak-wasm-gc.wasm
+          gzip -9 -c dist/moonleak-wasm-gc.wasm > dist/moonleak-wasm-gc.wasm.gz
+
+      - name: Upload wasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonleak-wasm-gc
+          path: |
+            dist/moonleak-wasm-gc.wasm
+            dist/moonleak-wasm-gc.wasm.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-native, build-wasm]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "MoonLeak ${GITHUB_REF_NAME}" \
+            --generate-notes
