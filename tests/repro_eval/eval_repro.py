@@ -237,6 +237,64 @@ for raw in open(sys.argv[1], encoding='utf-8'):
 sys.exit(0)
 """
 
+    scripts["combo_domain_and_case.py"] = """
+import json, re, sys
+from collections import Counter
+email_re = re.compile(r'^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$')
+doms = Counter()
+seen_exact, seen_low = set(), set()
+has_case = False
+for raw in open(sys.argv[1], encoding='utf-8'):
+    s = raw.strip()
+    if not s: continue
+    em = json.loads(s)['email']
+    if not email_re.match(em):
+        print('STAGE_FORMAT_ERR', file=sys.stderr); sys.exit(11)
+    if em in seen_exact:
+        print('STAGE_EXACT_DUP', file=sys.stderr); sys.exit(12)
+    seen_exact.add(em)
+    low = em.lower()
+    if low in seen_low:
+        has_case = True
+    seen_low.add(low)
+    doms[low.split('@', 1)[1]] += 1
+if has_case and any(c >= 3 for c in doms.values()):
+    print('ERR_DOMAIN3_AND_CASE', file=sys.stderr); sys.exit(31)
+sys.exit(0)
+"""
+
+    scripts["diff_exit_same_word.py"] = """
+import json, sys
+for raw in open(sys.argv[1], encoding='utf-8'):
+    s = raw.strip()
+    if not s: continue
+    em = json.loads(s)['email']
+    if 'privcorp.internal' in em:
+        print('ERROR: target_stage_bug', file=sys.stderr); sys.exit(13)
+    else:
+        print('ERROR: different_stage_format_bug', file=sys.stderr); sys.exit(11)
+sys.exit(0)
+"""
+
+    scripts["same_exit1_diff_msg.py"] = """
+import json, sys
+for raw in open(sys.argv[1], encoding='utf-8'):
+    s = raw.strip()
+    if not s: continue
+    em = json.loads(s)['email']
+    if 'privcorp.internal' in em:
+        print('CaseCollisionError: duplicate index at line 1', file=sys.stderr); sys.exit(1)
+    else:
+        print('FormatError: invalid synthetic domain at line 1', file=sys.stderr); sys.exit(1)
+sys.exit(0)
+"""
+
+    scripts["empty_also_fails.py"] = """
+import sys
+print('ERR_EMPTY_OR_BROKEN_ENV', file=sys.stderr)
+sys.exit(19)
+"""
+
     paths: dict[str, Path] = {}
     for name, body in scripts.items():
         p = odir / name
@@ -427,7 +485,7 @@ def main() -> int:
             ),
             (
                 "11_REJECT_flaky_oracle",
-                False,
+                "rejected_flaky",
                 "flaky.jsonl",
                 ["email"],
                 [],
@@ -438,7 +496,7 @@ def main() -> int:
             ),
             (
                 "12_REJECT_exact_secret_hash_unreproducible",
-                False,
+                "rejected_unreproducible",
                 "hash.jsonl",
                 ["email"],
                 [],
@@ -447,6 +505,54 @@ def main() -> int:
                 f'{py} "{O["exact_hash_oracle.py"]}" {{file}}',
                 lambda p: [sys.executable, str(O["exact_hash_oracle.py"]), str(p)],
                 "ERR_SECRET_HASH_MATCH",
+            ),
+            (
+                "13_combo_domain3_and_case_orthogonal",
+                True,
+                "dom_case.jsonl",
+                ["email"],
+                ["megacorp.internal", "Alice.Wu", "alice.wu"],
+                "".join(noise_emails[:8])
+                + '{"id":201,"email":"Alice.Wu@megacorp.internal"}\n'
+                + '{"id":202,"email":"alice.wu@megacorp.internal"}\n'
+                + "".join(noise_emails[8:14])
+                + '{"id":203,"email":"bob.li@megacorp.internal"}\n',
+                f'{py} "{O["combo_domain_and_case.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["combo_domain_and_case.py"]), str(p)],
+                "ERR_DOMAIN3_AND_CASE",
+            ),
+            (
+                "14_REJECT_diff_exit_code_same_word",
+                "rejected_unreproducible",
+                "diff_exit.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"ops@privcorp.internal"}\n',
+                f'{py} "{O["diff_exit_same_word.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["diff_exit_same_word.py"]), str(p)],
+                "ERROR",
+            ),
+            (
+                "15_REJECT_no_expect_sig_same_exit1_diff_err",
+                "rejected_unreproducible",
+                "same_exit1.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"ops@privcorp.internal"}\n',
+                f'{py} "{O["same_exit1_diff_msg.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["same_exit1_diff_msg.py"]), str(p)],
+                "",  # Intentionally omit --expect-sig to test normalized error-line anti-conflation
+            ),
+            (
+                "16_REJECT_empty_input_also_fails",
+                "rejected_empty_input_fails",
+                "empty_fail.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"alice@moonleak.test"}\n{"id":2,"email":"bob@moonleak.test"}\n',
+                f'{py} "{O["empty_also_fails.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["empty_also_fails.py"]), str(p)],
+                "ERR_EMPTY_OR_BROKEN_ENV",
             ),
         ]
 
@@ -459,7 +565,7 @@ def main() -> int:
         failures: list[str] = []
 
         print("=" * 90)
-        print("MoonLeak Pure-MoonBit CLI `repro` — 12-Case External-Program Verification Report")
+        print("MoonLeak Pure-MoonBit CLI `repro` — 16-Case External-Program Verification Report")
         print("=" * 90)
 
         for name, expect_repro, fname, fields, forbidden, content, cmd_tmpl, direct_fn, sig in cases:
@@ -473,13 +579,13 @@ def main() -> int:
                 str(in_path),
                 "--cmd",
                 cmd_tmpl,
-                "--expect-sig",
-                sig,
                 "--output",
                 str(out_path),
                 "--format",
                 "json",
             ]
+            if sig:
+                args.extend(["--expect-sig", sig])
             for fld in fields:
                 args.extend(["--sensitive-field", fld])
 
@@ -491,7 +597,7 @@ def main() -> int:
                 failures.append(f"{name}: invalid JSON from CLI (rc={proc.returncode}): {e} | out={stdout_txt!r} err={proc.stderr.decode()!r}")
                 continue
 
-            if expect_repro:
+            if expect_repro is True:
                 repro_total += 1
                 # Baseline 1: plain `moonleak redact --pii`
                 bl_out = tmp / f"bl_{name}_{fname}"
@@ -534,9 +640,10 @@ def main() -> int:
                 )
             else:
                 reject_total += 1
-                if proc.returncode != 1 or not str(rep.get("status", "")).startswith("rejected_") or out_path.exists():
+                expected_status = str(expect_repro)
+                if proc.returncode != 1 or rep.get("status") != expected_status or out_path.exists():
                     failures.append(
-                        f"{name}: expected rejection (exit 1, no output file), got rc={proc.returncode} status={rep.get('status')} file_exists={out_path.exists()}"
+                        f"{name}: expected {expected_status} (exit 1, no output file), got rc={proc.returncode} status={rep.get('status')} detail={rep.get('detail')!r} file_exists={out_path.exists()}"
                     )
                     continue
                 reject_ok += 1
@@ -555,7 +662,7 @@ def main() -> int:
             for f in failures:
                 print("  -", f)
             return 1
-        print("\nALL 12 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
+        print("\nALL 16 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
         return 0
 
 

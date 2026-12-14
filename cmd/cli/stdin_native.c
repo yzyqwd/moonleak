@@ -106,11 +106,70 @@ MOONBIT_FFI_EXPORT int32_t moonleak_exec_command(moonbit_bytes_t cmd_buf, int32_
   }
   memcpy(ccmd, cmd_buf, (size_t)cmd_len);
   ccmd[cmd_len] = '\0';
+#ifdef _WIN32
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, ccmd, -1, NULL, 0);
+  if (wlen <= 0) {
+    free(ccmd);
+    return -1;
+  }
+  wchar_t *wcmd = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+  if (!wcmd) {
+    free(ccmd);
+    return -1;
+  }
+  MultiByteToWideChar(CP_UTF8, 0, ccmd, -1, wcmd, wlen);
+  free(ccmd);
+
+  wchar_t comspec[MAX_PATH];
+  const wchar_t fallback[] = L"cmd.exe";
+  DWORD clen = GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH);
+  if (clen == 0 || clen >= MAX_PATH) {
+    clen = (DWORD)(sizeof(fallback) / sizeof(wchar_t) - 1);
+    memcpy(comspec, fallback, (size_t)(clen + 1) * sizeof(wchar_t));
+  }
+  // Build: "<comspec>" /d /s /c "<wcmd>"
+  // /s makes cmd.exe unconditionally strip only the outer quotes around <wcmd>,
+  // preserving inner quotes, spaces, and parentheses like `Program Files (x86)`.
+  const wchar_t mid[] = L"\" /d /s /c \"";
+  size_t mid_len = sizeof(mid) / sizeof(wchar_t) - 1;
+  size_t wcmd_len = (size_t)(wlen - 1);
+  size_t total = 1 + (size_t)clen + mid_len + wcmd_len + 2;
+  wchar_t *cmdline = (wchar_t *)malloc(total * sizeof(wchar_t));
+  if (!cmdline) {
+    free(wcmd);
+    return -1;
+  }
+  size_t pos = 0;
+  cmdline[pos++] = L'"';
+  memcpy(cmdline + pos, comspec, (size_t)clen * sizeof(wchar_t));
+  pos += (size_t)clen;
+  memcpy(cmdline + pos, mid, mid_len * sizeof(wchar_t));
+  pos += mid_len;
+  memcpy(cmdline + pos, wcmd, wcmd_len * sizeof(wchar_t));
+  pos += wcmd_len;
+  cmdline[pos++] = L'"';
+  cmdline[pos] = L'\0';
+  free(wcmd);
+
+  STARTUPINFOW si;
+  PROCESS_INFORMATION pi;
+  ZeroMemory(&si, sizeof(si));
+  si.cb = sizeof(si);
+  ZeroMemory(&pi, sizeof(pi));
+  if (!CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+    free(cmdline);
+    return -1;
+  }
+  free(cmdline);
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD exit_code = 0;
+  BOOL got = GetExitCodeProcess(pi.hProcess, &exit_code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  return got ? (int32_t)exit_code : -1;
+#else
   int rc = system(ccmd);
   free(ccmd);
-#ifdef _WIN32
-  return (int32_t)rc;
-#else
   if (rc == -1) {
     return -1;
   }

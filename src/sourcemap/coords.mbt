@@ -515,6 +515,27 @@ fn LineTable::from_json(val : Json) -> Result[LineTable, String] {
         line_starts_utf16.length() != line_lens_utf8.length() {
         return Err("inconsistent line table array lengths")
       }
+      if utf16_len < 0 || utf8_len < 0 {
+        return Err("negative document length in line table")
+      }
+      for k = 0; k < line_starts_utf16.length(); k = k + 1 {
+        let s16 = line_starts_utf16[k]
+        let l16 = line_lens_utf16[k]
+        let s8 = line_starts_utf8[k]
+        let l8 = line_lens_utf8[k]
+        if s16 < 0 ||
+          l16 < 0 ||
+          s16 + l16 > utf16_len ||
+          s8 < 0 ||
+          l8 < 0 ||
+          s8 + l8 > utf8_len {
+          return Err("line table entry out of document bounds")
+        }
+        if k > 0 &&
+          (s16 <= line_starts_utf16[k - 1] || s8 <= line_starts_utf8[k - 1]) {
+          return Err("line_starts must be strictly increasing")
+        }
+      }
       Ok({
         utf16_len,
         utf8_len,

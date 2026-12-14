@@ -1105,6 +1105,49 @@ pub fn RedactionMap::from_json_string(
           }
         _ => raise InvalidMapJson("missing `segments` array")
       }
+      // Enforce structural segment invariants before accepting external map JSON
+      let mut prev_o16 = 0
+      let mut prev_v16 = 0
+      let mut prev_o8 = 0
+      let mut prev_v8 = 0
+      for idx = 0; idx < segments.length(); idx = idx + 1 {
+        let seg = segments[idx]
+        if seg.orig_utf16_start < prev_o16 ||
+          seg.orig_utf16_end < seg.orig_utf16_start ||
+          seg.orig_utf16_end > orig_lines.utf16_len ||
+          seg.view_utf16_start < prev_v16 ||
+          seg.view_utf16_end < seg.view_utf16_start ||
+          seg.view_utf16_end > view_lines.utf16_len ||
+          seg.orig_utf8_start < prev_o8 ||
+          seg.orig_utf8_end < seg.orig_utf8_start ||
+          seg.orig_utf8_end > orig_lines.utf8_len ||
+          seg.view_utf8_start < prev_v8 ||
+          seg.view_utf8_end < seg.view_utf8_start ||
+          seg.view_utf8_end > view_lines.utf8_len {
+          raise InvalidMapJson(
+            "segment #" +
+            idx.to_string() +
+            " violates monotonic/bounds invariant",
+          )
+        }
+        if seg.kind == Unchanged &&
+          (
+            seg.orig_utf16_end - seg.orig_utf16_start !=
+            seg.view_utf16_end - seg.view_utf16_start ||
+            seg.orig_utf8_end - seg.orig_utf8_start !=
+            seg.view_utf8_end - seg.view_utf8_start
+          ) {
+          raise InvalidMapJson(
+            "unchanged segment #" +
+            idx.to_string() +
+            " has mismatched original and view length",
+          )
+        }
+        prev_o16 = seg.orig_utf16_end
+        prev_v16 = seg.view_utf16_end
+        prev_o8 = seg.orig_utf8_end
+        prev_v8 = seg.view_utf8_end
+      }
       {
         version,
         file,

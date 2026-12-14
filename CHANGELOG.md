@@ -9,7 +9,7 @@ All notable changes to **MoonLeak** are documented in this file.
   - `RedactionMap`, `LineTable`, `TextSpan`, `MapSegment`, and `MapOutcome` with exact offset and 1-based `(line, column)` mapping in both UTF-16 code units (JS/LSP/MoonBit `String`) and UTF-8 bytes (Rust/Python/compilers).
   - Multiline folding (e.g., PEM private key blocks) and CRLF/LF preservation.
   - Strict boundary validation and explicit rejection (`InsideRedacted`, `SpansRedacted`, `InvalidBoundary` on UTF-16 surrogate splits & UTF-8 multi-byte splits, `OutOfBounds`, and `VersionMismatch` via SHA-256 snapshot digests) guaranteeing **0 silent misalignments**.
-  - `RedactionMap` JSON serialization never persists raw original secrets.
+  - `RedactionMap` JSON serialization never persists raw original secrets and strictly validates structural invariants (`LineTable` monotonicity, segment monotonicity/bounds, and `Unchanged` UTF-16/UTF-8 length invariants) upon deserialization.
 - **Limited JSON & YAML Syntax-Preserving Redaction (`src/sourcemap/syntax.mbt`)**:
   - `--syntax <plain|json|yaml|auto>` on `moonleak redact` and `Engine::redact_with_map`.
   - Prevents unquoted YAML placeholders (`{{...}}`) from raising `ConstructorError` and masks (`[REDACTED:...]`) from mutating strings into YAML lists; preserves YAML block scalars (`|`, `|-`, `>`) and extends JSON escaped `\n` PEM spans cleanly.
@@ -21,10 +21,11 @@ All notable changes to **MoonLeak** are documented in this file.
 - **Independent External-Parser Verification Suite (`tests/sourcemap_eval`)**:
   - Verifies outputs using real Python `json`, PyYAML, and Node.js `JSON.parse` across 32 syntax-preservation configs (including red-team holdout anchors/tags/compound scalars/block `|2`), 36 UTF-16/UTF-8 diagnostic queries, and 10 adversarial rejection cases.
 - **Fault-Preserving Privacy Minimal Reproducer (`src/repro`, `moonleak repro`, `tests/repro_eval`)**:
-  - Pure MoonBit `ddmin` minimizer + 6-relation lattice minimal-relation-set synthesizer + two-layer zero-residual privacy audit + flaky-oracle & unreproducible rejection.
-  - Verified in CI by `tests/repro_eval/eval_repro.py` running compiled native `cli.exe repro` against 12 heterogeneous external programs (SQLite, PyYAML, Node.js, Python validators: `10/10` clean-room pass vs `0/10` plain redaction, `10/10` 1-minimal, `2/2` rejections, `0` original residuals).
+  - Pure MoonBit memoized `ddmin` minimizer + strictly orthogonal 6-relation lattice minimal-relation-set synthesizer + post-synthesis re-minimization + two-layer zero-residual privacy audit (including email `+tag` & JSON-escaped fields).
+  - Hardened error anti-conflation (exact exit-code enforcement, normalized error-line signature when `--expect-sig` is omitted, `--forbid-sig <regex>`, UTF-16 surrogate sanitization before oracle regexes), vacuous empty-input failure rejection (`rejected_empty_input_fails`), and strict `1->0` 1-minimality verification.
+  - Verified in CI by `tests/repro_eval/eval_repro.py` running compiled native `cli.exe repro` against 16 heterogeneous external programs (SQLite, PyYAML, Node.js, Python validators: `11/11` clean-room pass vs `0/11` plain redaction, `11/11` 1-minimal, `5/5` exact-status rejections, `0` original residuals).
 - **WASM Playground Dual-Pane Diagnostic Traceability**:
-  - Added `redact_with_map_json`, `locate_view_span_json`, `locate_view_line_col_json`, and `restore_with_map_text` WASM exports (`132.8 KB gzip-9`, 0 external requests).
+  - Added `redact_with_map_json`, `locate_view_span_json`, `locate_view_line_col_json`, and `restore_with_map_text` WASM exports (`133.1 KB gzip-9`, 0 external requests).
   - Interactive dual-pane synchronized highlighting, syntax mode selector, UTF-16/UTF-8 switch, Map JSON drawer, and rejection test actions.
 - **Input-Side Streaming Redactor (`StreamRedactor`)**:
   - Line-framed and multi-line PEM-block-aware `Engine::stream_redactor()` with strict bounded-memory rejection (`LineTooLong` / `BlockTooLong`, never leaking truncated raw fragments) and shared `Vault` deduplication.

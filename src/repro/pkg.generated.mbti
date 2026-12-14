@@ -21,9 +21,11 @@ pub fn extract_sensitive_values(String, @scanner.Scanner, Array[String]) -> Arra
 
 pub fn find_occurrence_spans(String, Array[String]) -> Array[(Int32, Int32, String)]
 
-pub fn make_oracle_result(Int32, String, @regexp.Regexp?) -> OracleResult
+pub fn make_oracle_result(Int32, String, @regexp.Regexp?, forbid_regex? : @regexp.Regexp?) -> OracleResult
 
 pub fn minimize_and_reproduce(String, @scanner.Scanner, @scanner.Scanner, (String) -> OracleResult, options? : ReproOptions) -> ReproReport
+
+pub fn normalize_error_signature(Int32, String) -> String?
 
 pub fn split_lines_keepends(String) -> Array[String]
 
@@ -53,8 +55,10 @@ pub fn RelationKind::as_str(Self) -> String
 pub(all) struct ReproOptions {
   sensitive_fields : Array[String]
   require_nonzero_exit : Bool
+  require_exact_exit_code : Bool
   determinism_runs : Int32
   check_1_minimal : Bool
+  signature_mode : String
 }
 pub fn ReproOptions::default() -> Self
 
@@ -64,7 +68,9 @@ pub struct ReproReport {
   reduced_lines : Int32
   orig_digest : String
   repro_digest : String
+  expected_exit_code : Int32
   expected_signature : String
+  signature_mode : String
   relations_kept : Array[RelationKind]
   oracle_calls : Int32
   is_1_minimal : Bool
@@ -78,6 +84,7 @@ pub fn ReproReport::to_json_string(Self) -> String
 pub(all) enum ReproStatus {
   Reproduced
   RejectedNotFailing
+  RejectedEmptyInputFails
   RejectedFlaky
   RejectedUnreproducible
   RejectedPrivacyResidual

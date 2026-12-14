@@ -1,8 +1,8 @@
 {
   "target": "wasm-gc",
   "version": "0.1.0",
-  "raw_bytes": 364583,
-  "raw_kb": 356.04,
-  "gzip_bytes": 135983,
-  "gzip_kb": 132.8
+  "raw_bytes": 357106,
+  "raw_kb": 348.74,
+  "gzip_bytes": 136321,
+  "gzip_kb": 133.13
 }

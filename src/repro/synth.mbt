@@ -257,6 +257,29 @@ fn rel_enabled(rels : Array[RelationKind], target : RelationKind) -> Bool {
 }
 
 ///|
+/// Escape a string as it appears inside a JSON double-quoted string literal.
+fn escape_json_inner(s : String) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    let cp = ch.to_int()
+    if cp == 34 {
+      buf.write_string("\\\"")
+    } else if cp == 92 {
+      buf.write_string("\\\\")
+    } else if cp == 10 {
+      buf.write_string("\\n")
+    } else if cp == 13 {
+      buf.write_string("\\r")
+    } else if cp == 9 {
+      buf.write_string("\\t")
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  buf.to_string()
+}
+
+///|
 fn collect_json_fields_from_value(
   val : Json,
   extra_fields : Array[String],
@@ -274,7 +297,13 @@ fn collect_json_fields_from_value(
         }
         if wanted {
           match v {
-            String(s) => add_val(s)
+            String(s) => {
+              add_val(s)
+              let esc = escape_json_inner(s)
+              if esc != s {
+                add_val(esc)
+              }
+            }
             _ => ()
           }
         }
@@ -461,41 +490,17 @@ pub fn synthesize_replacements(
     }
     let syn = if looks_like_email(orig) {
       let (base_loc, tag_part, dom) = split_email_parts(orig)
+      let low_base = ascii_lower(base_loc)
       let low_full = ascii_lower(orig)
       let low_dom = ascii_lower(dom)
-      let mut syn_dom = if keep_domain {
-        match domain_group.get(low_dom) {
-          Some(d) => d
-          None => {
-            dom_seq = dom_seq + 1
-            let d = "org" + dom_seq.to_string() + ".invalid"
-            domain_group.set(low_dom, d)
-            d
-          }
-        }
-      } else {
-        "d" + seq.to_string() + ".invalid"
-      }
-      let mut syn_local = if keep_case {
-        let gid = match case_group.get(low_full) {
-          Some(g) => g
-          None => {
-            let g = case_group.length() + 1
-            case_group.set(low_full, g)
-            g
-          }
-        }
-        syn_dom = "c" + gid.to_string() + ".invalid"
-        let cand = "user" + gid.to_string()
-        let mut styled = apply_case_pattern(cand, base_loc)
-        let used_key = gid.to_string() + ":" + styled
-        if case_used.contains(used_key) && !exact_map.contains(orig) {
-          styled = swap_first_alpha_case(styled)
-        }
-        case_used.set(gid.to_string() + ":" + styled, true)
-        styled
-      } else if keep_tag {
-        let base_key = ascii_lower(base_loc) + "@" + low_dom
+      // Orthogonal local-part + domain synthesis:
+      // - `keep_domain` groups all emails sharing `low_dom` onto `org<k>.invalid`.
+      // - Without `keep_domain`, `CaseEq` / `PlusTagEq` share a synthetic domain ONLY
+      //   within their own equivalence class (`low_full` / `low_base@low_dom`), never
+      //   leaking that two unrelated users originally shared a corporate domain.
+      let mut dom_scope_tag = ""
+      let mut syn_local = if keep_case && keep_tag {
+        let base_key = low_base + "@" + low_dom
         let gid = match tag_group.get(base_key) {
           Some(g) => g
           None => {
@@ -505,7 +510,55 @@ pub fn synthesize_replacements(
             g
           }
         }
-        syn_dom = "t" + gid.to_string() + ".invalid"
+        dom_scope_tag = "ct" + gid.to_string() + ".invalid"
+        let cand_base = "user" + gid.to_string()
+        let mut styled_base = apply_case_pattern(cand_base, base_loc)
+        let candidate = if tag_part.length() > 0 {
+          let next_c = match tag_counter.get(gid) {
+            Some(c) => c + 1
+            None => 1
+          }
+          tag_counter.set(gid, next_c)
+          styled_base + "+k" + next_c.to_string()
+        } else {
+          let used_key = gid.to_string() + ":" + styled_base
+          if case_used.contains(used_key) && !exact_map.contains(orig) {
+            styled_base = swap_first_alpha_case(styled_base)
+          }
+          styled_base
+        }
+        case_used.set(gid.to_string() + ":" + candidate, true)
+        candidate
+      } else if keep_case {
+        let gid = match case_group.get(low_full) {
+          Some(g) => g
+          None => {
+            let g = case_group.length() + 1
+            case_group.set(low_full, g)
+            g
+          }
+        }
+        dom_scope_tag = "c" + gid.to_string() + ".invalid"
+        let cand = "user" + gid.to_string()
+        let mut styled = apply_case_pattern(cand, base_loc)
+        let used_key = gid.to_string() + ":" + styled
+        if case_used.contains(used_key) && !exact_map.contains(orig) {
+          styled = swap_first_alpha_case(styled)
+        }
+        case_used.set(gid.to_string() + ":" + styled, true)
+        styled
+      } else if keep_tag {
+        let base_key = low_base + "@" + low_dom
+        let gid = match tag_group.get(base_key) {
+          Some(g) => g
+          None => {
+            let g = tag_group.length() + 1
+            tag_group.set(base_key, g)
+            tag_counter.set(g, 0)
+            g
+          }
+        }
+        dom_scope_tag = "t" + gid.to_string() + ".invalid"
         if tag_part.length() > 0 {
           let next_c = match tag_counter.get(gid) {
             Some(c) => c + 1
@@ -517,7 +570,21 @@ pub fn synthesize_replacements(
           "u" + gid.to_string()
         }
       } else {
+        dom_scope_tag = "d" + seq.to_string() + ".invalid"
         "u" + seq.to_string()
+      }
+      let syn_dom = if keep_domain {
+        match domain_group.get(low_dom) {
+          Some(d) => d
+          None => {
+            dom_seq = dom_seq + 1
+            let d = "org" + dom_seq.to_string() + ".invalid"
+            domain_group.set(low_dom, d)
+            d
+          }
+        }
+      } else {
+        dom_scope_tag
       }
       if keep_len {
         let need_local = orig.length() - syn_dom.length() - 1
@@ -527,6 +594,15 @@ pub fn synthesize_replacements(
               repeat_char('a', need_local - syn_local.length())
           } else if syn_local.length() > need_local {
             syn_local = syn_local[0:need_local].to_owned()
+          }
+          // Preserve distinct casing after truncation/padding when CaseEq is active
+          if keep_case {
+            let final_addr = syn_local + "@" + syn_dom
+            let full_used_key = "len:" + final_addr
+            if case_used.contains(full_used_key) && !exact_map.contains(orig) {
+              syn_local = swap_first_alpha_case(syn_local)
+            }
+            case_used.set("len:" + syn_local + "@" + syn_dom, true)
           }
         }
       }
@@ -585,9 +661,12 @@ pub fn audit_zero_residual(
       return Err("exact original sensitive value leaked into export")
     }
     if looks_like_email(orig) {
-      let (base_loc, _, dom) = split_email_parts(orig)
+      let (base_loc, tag_part, dom) = split_email_parts(orig)
       if base_loc.length() >= 4 && low_exp.contains(ascii_lower(base_loc)) {
         return Err("original email local-part leaked into export")
+      }
+      if tag_part.length() >= 4 && low_exp.contains(ascii_lower(tag_part)) {
+        return Err("original email +tag leaked into export")
       }
       if dom.length() >= 5 && low_exp.contains(ascii_lower(dom)) {
         return Err("original email domain leaked into export")

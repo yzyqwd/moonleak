@@ -37,6 +37,7 @@ fn print_usage() -> Unit {
     #|  --reverse                           Map original -> redacted view in `locate`
     #|  --cmd "<template>"                  External oracle command for `repro` (`{file}`)
     #|  --expect-sig <regex>                Required failure stage/signature regex for `repro`
+    #|  --forbid-sig <regex>                Reject candidate if output matches this early-error regex
     #|  --sensitive-field <name>            Extra JSON/JSONL field to anonymize in `repro`
     #|  --report <path.json>                Write ReproReport JSON metadata (zero raw secrets)
     #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
@@ -1330,9 +1331,13 @@ fn format_repro_report_text(rep : @repro.ReproReport) -> String {
   rep.reduced_lines.to_string() +
   " (1-minimal=" +
   rep.is_1_minimal.to_string() +
-  ")\nSignature     : " +
+  ")\nExit / Sig    : exit=" +
+  rep.expected_exit_code.to_string() +
+  " | " +
   rep.expected_signature +
-  "\nRelations Kept: " +
+  " (" +
+  rep.signature_mode +
+  ")\nRelations Kept: " +
   rels_str +
   "\nOracle Calls  : " +
   rep.oracle_calls.to_string() +
@@ -1341,10 +1346,16 @@ fn format_repro_report_text(rep : @repro.ReproReport) -> String {
 }
 
 ///|
+fn cmd_needs_grouping(cmd : String) -> Bool {
+  cmd.contains("|") || cmd.contains("&&") || cmd.contains(";")
+}
+
+///|
 fn run_repro_cmd(args : Array[String]) -> Unit {
   let mut input_path : String? = None
   let mut cmd_template : String? = None
   let mut expect_sig : String? = None
+  let mut forbid_sig : String? = None
   let mut output_path : String? = None
   let mut report_path : String? = None
   let sensitive_fields : Array[String] = []
@@ -1358,6 +1369,9 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
       i = i + 2
     } else if a == "--expect-sig" {
       expect_sig = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--forbid-sig" {
+      forbid_sig = Some(require_option_value(args, i, a))
       i = i + 2
     } else if a == "--sensitive-field" {
       sensitive_fields.push(require_option_value(args, i, a))
@@ -1452,6 +1466,29 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
     }
     None => None
   }
+  let forbid_regex : @regexp.Regexp? = match forbid_sig {
+    Some(pat) => {
+      let compiled = @regexp.compile(pat[:]) catch {
+        err => {
+          write_stderr_line(
+            "Error compiling --forbid-sig regex `" +
+            pat +
+            "`: " +
+            err.to_string(),
+          )
+          @env.exit(2)
+          return
+        }
+      }
+      Some(compiled)
+    }
+    None => None
+  }
+  let sig_mode = if sig_regex is Some(_) {
+    "explicit_regex"
+  } else {
+    "normalized_output"
+  }
   let pii_scanner = @scanner.Scanner::default(include_pii=true) catch {
     err => {
       write_stderr_line("Error loading scanner: " + err.message())
@@ -1480,10 +1517,16 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
         }
     }
     let expanded = expand_repro_cmd(tmpl, cand_path)
-    let wrapped = "(" + expanded + ") > " + out_path + " 2>&1"
+    // Avoid wrapping simple commands in `(...)` so paths containing `)` such as
+    // `Program Files (x86)` never prematurely close cmd.exe parenthesized groups.
+    let wrapped = if cmd_needs_grouping(expanded) {
+      "(" + expanded + ") > " + out_path + " 2>&1"
+    } else {
+      expanded + " > " + out_path + " 2>&1"
+    }
     let rc = exec_shell_command(wrapped)
     let captured = @fs.read_file_to_string(out_path) catch { _ => "" }
-    @repro.make_oracle_result(rc, captured, sig_regex)
+    @repro.make_oracle_result(rc, captured, sig_regex, forbid_regex~)
   }
 
   let report = @repro.minimize_and_reproduce(
@@ -1495,6 +1538,7 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
       ..@repro.ReproOptions::default(),
       sensitive_fields,
       determinism_runs: det_runs,
+      signature_mode: sig_mode,
     },
   )
 

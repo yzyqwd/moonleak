@@ -304,4 +304,248 @@ test "repro: zero-residual privacy audit blocks leaked original email or real se
     )
     is Ok(_),
   )
+  // Leaked email +tag (>=4 chars) must also be blocked
+  let tagged_email = "lin+secretvip" + "@" + "moonleak.test"
+  assert_true(
+    @repro.audit_zero_residual(
+      "{\"email\":\"u1@d1.invalid\",\"note\":\"secretvip\"}",
+      [tagged_email],
+      cred_scanner,
+    )
+    is Err(_),
+  )
+}
+
+///|
+test "repro regression: rejects different exit_code & exit-code-only error conflation" {
+  let pii_scanner = @scanner.Scanner::default(include_pii=true)
+  let cred_scanner = @scanner.Scanner::default(include_pii=false)
+  let doc = "{\"email\":\"alice.ops@privcorp.test\"}\n"
+
+  // Case A: Original fails with exit=13 & "ERROR", synthetic fails with exit=11 & "ERROR"
+  // Must NOT conflate exit 11 with exit 13!
+  let diff_exit_oracle = fn(s : String) -> @repro.OracleResult {
+    if s.contains("privcorp.test") {
+      {
+        exit_code: 13,
+        output: "ERROR index",
+        matched_signature: Some("ERROR"),
+      }
+    } else {
+      {
+        exit_code: 11,
+        output: "ERROR format",
+        matched_signature: Some("ERROR"),
+      }
+    }
+  }
+  let r_exit = @repro.minimize_and_reproduce(
+    doc, pii_scanner, cred_scanner, diff_exit_oracle,
+  )
+  assert_eq(r_exit.status, @repro.RejectedUnreproducible)
+  assert_eq(r_exit.repro_text, "")
+
+  // Case B: No explicit regex (normalized_output mode) — both return exit=1,
+  // but original prints "CaseCollisionError" while synthetic prints "FormatError".
+  // Must NOT conflate two distinct errors sharing exit code 1!
+  let same_exit_diff_msg = fn(s : String) -> @repro.OracleResult {
+    if s.contains("privcorp.test") {
+      @repro.make_oracle_result(
+        1,
+        "Traceback...\nCaseCollisionError: duplicate on line 1",
+        None,
+      )
+    } else {
+      @repro.make_oracle_result(
+        1,
+        "Traceback...\nFormatError: invalid domain on line 1",
+        None,
+      )
+    }
+  }
+  let r_norm = @repro.minimize_and_reproduce(
+    doc,
+    pii_scanner,
+    cred_scanner,
+    same_exit_diff_msg,
+    options={
+      ..@repro.ReproOptions::default(),
+      signature_mode: "normalized_output",
+    },
+  )
+  assert_eq(r_norm.status, @repro.RejectedUnreproducible)
+  assert_eq(r_norm.repro_text, "")
+
+  // Empty output on non-zero exit must NOT fall back to exit-code-only matching
+  assert_eq(@repro.make_oracle_result(1, "   \n", None).matched_signature, None)
+}
+
+///|
+test "repro regression: rejects empty-input vacuous failures & minimizes post-synthesis redundancy" {
+  let pii_scanner = @scanner.Scanner::default(include_pii=true)
+  let cred_scanner = @scanner.Scanner::default(include_pii=false)
+
+  // Case A: Oracle fails identically even on empty input "" -> must reject as RejectedEmptyInputFails
+  let vacuous_oracle = fn(_s : String) -> @repro.OracleResult {
+    {
+      exit_code: 2,
+      output: "ERR_ENV_BROKEN",
+      matched_signature: Some("ERR_ENV_BROKEN"),
+    }
+  }
+  let r_empty = @repro.minimize_and_reproduce(
+    "{\"email\":\"a@corp.test\"}\n", pii_scanner, cred_scanner, vacuous_oracle,
+  )
+  assert_eq(r_empty.status, @repro.RejectedEmptyInputFails)
+  assert_eq(r_empty.repro_text, "")
+
+  // Case B: Original needs 2 lines (both emails), but after synthesis any line with ".invalid"
+  // fails alone -> post-synthesis ddmin MUST shrink 2 lines down to 1 truly 1-minimal line!
+  let doc2 = "{\"email\":\"alice@corp.test\"}\n{\"email\":\"bob@corp.test\"}\n"
+  let post_shrink_oracle = fn(s : String) -> @repro.OracleResult {
+    let lines = @repro.split_lines_keepends(s)
+    if s.contains(".invalid") && lines.length() >= 1 {
+      { exit_code: 9, output: "ERR_POST", matched_signature: Some("ERR_POST"), }
+    } else if lines.length() >= 2 {
+      { exit_code: 9, output: "ERR_POST", matched_signature: Some("ERR_POST"), }
+    } else {
+      { exit_code: 0, output: "OK", matched_signature: None, }
+    }
+  }
+  let r_post = @repro.minimize_and_reproduce(
+    doc2, pii_scanner, cred_scanner, post_shrink_oracle,
+  )
+  assert_eq(r_post.status, @repro.Reproduced)
+  assert_eq(r_post.reduced_lines, 1)
+  assert_true(r_post.is_1_minimal)
+}
+
+///|
+test "repro regression: orthogonal DomainEq + CaseEq and CaseEq + PlusTagEq compose cleanly" {
+  let pii_scanner = @scanner.Scanner::default(include_pii=true)
+  let cred_scanner = @scanner.Scanner::default(include_pii=false)
+  // Requires >= 3 accounts on the SAME domain AND a case collision among two of them!
+  let doc = "{\"email\":\"noise@other1.test\"}\n" +
+    "{\"email\":\"Alice@megacorp.test\"}\n" +
+    "{\"email\":\"alice@megacorp.test\"}\n" +
+    "{\"email\":\"bob@megacorp.test\"}\n" +
+    "{\"email\":\"noise2@other2.test\"}\n"
+  let dom_and_case = fn(s : String) -> @repro.OracleResult {
+    let dom_counts : Map[String, Int32] = Map([])
+    let seen_exact : Map[String, Bool] = Map([])
+    let seen_low : Map[String, Bool] = Map([])
+    let mut has_case_dup = false
+    for raw_ln in @repro.split_lines_keepends(s) {
+      let ln = raw_ln.trim().to_owned()
+      if ln.length() == 0 {
+        continue
+      }
+      let em = match extract_email_field(ln) {
+        Some(a) => a
+        None => continue
+      }
+      if seen_exact.contains(em) {
+        return { exit_code: 12, output: "DUP", matched_signature: None, }
+      }
+      seen_exact.set(em, true)
+      let low = email_ascii_lower(em)
+      if seen_low.contains(low) {
+        has_case_dup = true
+      }
+      seen_low.set(low, true)
+      let mut at_i = -1
+      for i = 0; i < low.length(); i = i + 1 {
+        if low.code_unit_at(i).to_int() == 64 {
+          at_i = i
+          break
+        }
+      }
+      if at_i > 0 {
+        let dom = low[at_i + 1:low.length()].to_owned()
+        let prev = match dom_counts.get(dom) {
+          Some(c) => c
+          None => 0
+        }
+        dom_counts.set(dom, prev + 1)
+      }
+    }
+    let mut has_dom3 = false
+    for _, cnt in dom_counts {
+      if cnt >= 3 {
+        has_dom3 = true
+      }
+    }
+    if has_dom3 && has_case_dup {
+      {
+        exit_code: 31,
+        output: "ERR_DOM3_AND_CASE",
+        matched_signature: Some("ERR_DOM3_AND_CASE"),
+      }
+    } else {
+      { exit_code: 0, output: "OK", matched_signature: None, }
+    }
+  }
+  let rep = @repro.minimize_and_reproduce(
+    doc,
+    pii_scanner,
+    cred_scanner,
+    dom_and_case,
+    options={ ..@repro.ReproOptions::default(), sensitive_fields: ["email"], },
+  )
+  assert_eq(rep.status, @repro.Reproduced)
+  assert_eq(rep.reduced_lines, 3)
+  assert_true(rep.is_1_minimal)
+  assert_false(rep.repro_text.contains("megacorp"))
+  // True orthogonality: must require BOTH CaseEq and DomainEq (CaseEq alone must not leak shared domain)
+  assert_eq(rep.relations_kept.length(), 2)
+  assert_true(rep.relations_kept.contains(@repro.CaseEq))
+  assert_true(rep.relations_kept.contains(@repro.DomainEq))
+}
+
+///|
+test "repro regression: JSON-escaped sensitive field value with quotes is discovered and replaced" {
+  let pii_scanner = @scanner.Scanner::default(include_pii=true)
+  let cred_scanner = @scanner.Scanner::default(include_pii=false)
+  let doc = "{\"note\":\"ok\"}\n{\"note\":\"secret \\\"quote\\\" 🚀\"}\n"
+  let esc_oracle = fn(s : String) -> @repro.OracleResult {
+    for raw_ln in @repro.split_lines_keepends(s) {
+      let ln = raw_ln.trim().to_owned()
+      if ln.length() == 0 {
+        continue
+      }
+      let parsed = @json.parse(ln[:]) catch {
+        _ =>
+          return { exit_code: 10, output: "BAD_JSON", matched_signature: None, }
+      }
+      match parsed {
+        Object(m) =>
+          match m.get("note") {
+            Some(String(v)) =>
+              for ch in v {
+                if ch.to_int() > 0xFFFF {
+                  return {
+                    exit_code: 25,
+                    output: "ERR_EMOJI",
+                    matched_signature: Some("ERR_EMOJI"),
+                  }
+                }
+              }
+            _ => ()
+          }
+        _ => ()
+      }
+    }
+    { exit_code: 0, output: "OK", matched_signature: None, }
+  }
+  let rep = @repro.minimize_and_reproduce(
+    doc,
+    pii_scanner,
+    cred_scanner,
+    esc_oracle,
+    options={ ..@repro.ReproOptions::default(), sensitive_fields: ["note"], },
+  )
+  assert_eq(rep.status, @repro.Reproduced)
+  assert_eq(rep.reduced_lines, 1)
+  assert_true(rep.is_1_minimal)
+  assert_false(rep.repro_text.contains("secret"))
 }

@@ -495,3 +495,46 @@ test "sourcemap: 250 deterministic randomized documents x 4 queries (1,000 check
   assert_true(exact_checks >= 1000)
   assert_true(rejected_checks >= 500)
 }
+
+///|
+test "sourcemap: from_json_string rejects corrupted or non-monotonic segment/line invariants" {
+  // Mismatched unchanged segment length (orig len 5 != view len 3)
+  let bad_unchanged =
+    #|{
+    #|  "version": "1",
+    #|  "file": "bad.txt",
+    #|  "syntax_mode": "plain",
+    #|  "orig_digest": "00",
+    #|  "view_digest": "00",
+    #|  "orig_lines": {"utf16_len": 10, "utf8_len": 10, "line_starts_utf16": [0], "line_starts_utf8": [0], "line_lens_utf16": [10], "line_lens_utf8": [10]},
+    #|  "view_lines": {"utf16_len": 10, "utf8_len": 10, "line_starts_utf16": [0], "line_starts_utf8": [0], "line_lens_utf16": [10], "line_lens_utf8": [10]},
+    #|  "segments": [{"kind": "unchanged", "orig_utf16_start": 0, "orig_utf16_end": 5, "view_utf16_start": 0, "view_utf16_end": 3, "orig_utf8_start": 0, "orig_utf8_end": 5, "view_utf8_start": 0, "view_utf8_end": 3}]
+    #|}
+  let ok_bad_len = try {
+    ignore(@sourcemap.RedactionMap::from_json_string(bad_unchanged))
+    true
+  } catch {
+    _ => false
+  }
+  assert_false(ok_bad_len)
+
+  // Non-monotonic line_starts in line table
+  let bad_lines =
+    #|{
+    #|  "version": "1",
+    #|  "file": "bad.txt",
+    #|  "syntax_mode": "plain",
+    #|  "orig_digest": "00",
+    #|  "view_digest": "00",
+    #|  "orig_lines": {"utf16_len": 10, "utf8_len": 10, "line_starts_utf16": [0, 5, 3], "line_starts_utf8": [0, 5, 3], "line_lens_utf16": [4, 2, 2], "line_lens_utf8": [4, 2, 2]},
+    #|  "view_lines": {"utf16_len": 10, "utf8_len": 10, "line_starts_utf16": [0], "line_starts_utf8": [0], "line_lens_utf16": [10], "line_lens_utf8": [10]},
+    #|  "segments": []
+    #|}
+  let ok_bad_lines = try {
+    ignore(@sourcemap.RedactionMap::from_json_string(bad_lines))
+    true
+  } catch {
+    _ => false
+  }
+  assert_false(ok_bad_lines)
+}
