@@ -33,8 +33,9 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
    └─ 6. Base64 / Base64URL / URL %XX 嵌套编码二次解码 & 离线结构校验（GitHub CRC32 / JWT）
    │
    ├──▶ 多格式报告器 (Text / JSON / SARIF 2.1.0)         ──▶ Native CLI + 加密 Vault (cmd/cli)
-   ├──▶ 语法保持 SourceMap & 形式化核 (src/sourcemap)     ──▶ `locate` / `restore --map` + Z3 10/10 证明
-   └──▶ 可逆脱敏 Vault、StreamRedactor & StreamRestorer   ──▶ 132.5 KB 离线双栏联动 WASM Playground (cmd/wasm + web/playground/)
+   ├──▶ 语法保持 SourceMap & 形式化核 (src/sourcemap)     ──▶ `locate` / `restore --map` + Z3 12/12 证明
+   ├──▶ 保故障最小复现器 (src/repro)                     ──▶ `repro` 干净目录零残留复现包（10/10 + 2/2）
+   └──▶ 可逆脱敏 Vault、StreamRedactor & StreamRestorer   ──▶ 132.8 KB 离线双栏联动 WASM Playground (cmd/wasm + web/playground/)
 ```
 
 ---
@@ -59,13 +60,14 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | `src/entropy` | 香农信息熵、5 类字符集识别、归一化熵与低熵占位符过滤 | 四端通用 |
 | `src/rules` | 自研 Gitleaks TOML 解析器、RE2 兼容预处理器、44 条内置凭证/PII 规则（40 凭证 + 4 PII） | 四端通用 |
 | `src/scanner` | AC 定位 + 局部窗口正则扫描、PEM/PGP 整块私钥跨度延伸、`StringView` UTF-16 安全切片、Allowlist（OR/AND）、SHA-256 指纹与 Git Unified Diff 扫描 | 四端通用 |
-| `src/sourcemap` | UTF-8/UTF-16 双向坐标源映射（`RedactionMap`、`LineTable`）、多行 PEM 折叠、JSON/YAML 有限语法保持、严格边界拒绝与无明文序列化 | 四端通用 |
-| `src/sourcemap/core` | 纯算术区间契约内核（`proof-enabled: true`），通过 `moon prove` + Z3 在 CI 证明 10 项核心不变量（往返、保长、单调、段偏移累加、零静默错位分类） | 四端通用 + Why3/Z3 |
+| `src/sourcemap` | `O(log S)` UTF-8/UTF-16 双向坐标源映射（`RedactionMap`、`LineTable`）、多行 PEM 折叠、经红队加固的 JSON/YAML 有限语法保持、严格边界拒绝与无明文序列化 | 四端通用 |
+| `src/sourcemap/core` | 纯算术区间契约内核（`proof-enabled: true`），通过 `moon prove` + Z3 在 CI 证明 12 项核心不变量（往返、保长、单调、二分左剪枝安全、0-原长引号偏移、零静默错位分类） | 四端通用 + Why3/Z3 |
+| `src/repro` | 保故障隐私最小复现器（结构化 `ddmin`、6 关系格最小关系搜索、格式合法假值合成、双层零残留隐私审计与确定性重跑核验） | 四端通用 |
 | `src/vault` | 可逆脱敏 Vault（`Placeholder` / `Mask` / `Partial`）、`RedactPolicy`、碰撞避让与幂等脱敏、JSON 持久化与计数器恢复、`StreamRestorer` 真流式还原与 LLM 格式漂移宽容归一 | 四端通用 |
 | `src/reporter` | ANSI 终端摘要、结构化 JSON 与 OASIS SARIF 2.1.0 报告器（`cmd/wasm` 不引入以保持极小体积） | 四端通用 |
-| 根包 (`moonleak.mbt` / `stream_redact.mbt`) | 统一门面 `Engine`（`scan` / `redact` / `redact_with_map` / `report`）与输入侧行帧/PEM 感知流式脱敏器 `StreamRedactor` | 四端通用 |
-| `cmd/cli` | Native 单文件 CLI（`scan` / `diff` / `redact --syntax/--map` / `locate` / `restore --map` / `rules` / `demo`、`stdin` 管道、Vault `0600` 静态加密、`--delete-vault`） | Native |
-| `cmd/wasm` & `web/playground` | **132.5 KB gzip-9** 离线 `wasm-gc` 桥接与浏览器零上传双栏诊断联动 + 真流式脱敏 Playground（已部署 GitHub Pages） | Wasm-GC + 静态前端 |
+| 根包 (`moonleak.mbt` / `stream_redact.mbt`) | 统一门面 `Engine`（`scan` / `redact` / `redact_with_map` / `minimize_repro` / `report`）与严格超限拒绝的输入侧流式脱敏器 `StreamRedactor` | 四端通用 |
+| `cmd/cli` | Native 单文件 CLI（`scan` / `diff` / `redact --syntax/--map` / `locate` / `repro` / `restore --map` / `rules` / `demo`、`stdin` 管道、Vault `0600` 静态加密、`--delete-vault`） | Native |
+| `cmd/wasm` & `web/playground` | **132.8 KB gzip-9** 离线 `wasm-gc` 桥接与浏览器零上传双栏诊断联动 + 真流式脱敏 Playground（已部署 GitHub Pages） | Wasm-GC + 静态前端 |
 
 ---
 
@@ -77,7 +79,8 @@ MoonLeak 用一套**零外部非标准库依赖的纯 MoonBit 核心**解决开�
 | **Sprint 2（已完成）** | Base64 / URL 二次解码检测与外层无损脱敏还原、GitHub CRC32 & JWT Header 轻量离线结构校验、`RedactPolicy` 三级分类/规则策略、简洁版 `StreamRestorer` 流式还原状态机（支持 `push` / `push_bytes` 跨 UTF-8/UTF-16 切分）、CLI `stdin` 管道与 `--no-decode` / `--no-ac` / `--strict-verify` 开关（**164 项测试**，双后端 CI 全绿） |
 | **Sprint 3（已完成）** | `cmd/wasm`（`wasm-gc` + `use-js-builtin-string` 零宿主导入，实测 **125.8 KB gzip-9 / 333.7 KB raw**）与 100% 离线零上传浏览器真流式 Playground（`web/playground`）；实机验证 0 外部请求、0 控制台错误、热扫描 **1.0–1.9 ms**、163-chunk 实时流式还原全流程 WASM 仅 **1.9 ms**（**172 项测试**，双后端 CI 全绿） |
 | **Sprint 4（已完成）** | Vault 磁盘安全加固、LLM 占位符宽容还原、规避上游 `regexp` `\b` 遇到 UTF-16 代理对崩溃、Diff Hunk 精确计数、SARIF POSIX URI 规范化、240 样本分类对拍套件、同机 Gitleaks v8.30.1 压测、确定性属性测试（**230 项测试**）与 GitHub Action / pre-commit 模板 |
-| **Sprint 5（Route C 深度升级，已完成）** | UTF-8/UTF-16 双向坐标映射与多行折叠（`src/sourcemap`）、JSON/YAML 有限语法保持（`--syntax`）与无损引号剥离还原（`restore --map`）、CLI `locate` 双向诊断溯源命令、`moon prove` + Z3 形式化验证内核（`src/sourcemap/core` CI 实证 **10/10 goals proved**）、真实外部解析器验证集（Python `json` + PyYAML 6.0.3 + Node.js `JSON.parse`：语法保持 24/24、诊断回溯 32/32、0 静默错位、对抗拒绝 10/10、无损还原 19/19）、WASM Playground 双栏诊断联动高亮（实测 **132.5 KB gzip-9**、0 外部请求、0 控制台错误）、输入侧流式脱敏 `StreamRedactor` 与多平台 Release 工作流（**244/244 双后端全绿**） |
+| **Sprint 5（Route C 深度升级 + 红队加固，已完成）** | `O(log S)` UTF-8/UTF-16 双向坐标映射（`src/sourcemap`）、红队加固的 JSON/YAML 有限语法保持（锚点 `&k`、标签 `!!str`、块标量 `|2`/注释、复合裸标量 0-原长引号段）与无损还原（`restore --map`）、CLI `locate`、`moon prove` + Z3 形式化验证内核（`src/sourcemap/core` CI 实证 **12/12 goals proved**）、真实外部解析器验证集（32 配置语法保持 32/32、36 诊断回溯 36/36、0 静默错位、27/27 无损还原、10/10 对抗拒绝）、WASM Playground 双栏联动（**132.8 KB gzip-9**）与严格超限拒绝 `StreamRedactor` |
+| **Sprint 6（Route A 保故障最小复现 + 生态回馈，已完成）** | 纯 MoonBit `src/repro`（`ddmin` + 6 关系格最小关系搜索 + 双层零残留隐私审计）、`moonleak repro` CLI、12 项异构真实外部程序验证集（SQLite/PyYAML/Node.js/Python：**10/10** 干净目录双次复现 vs 普通脱敏 0/10、**10/10** 1-minimal、**2/2** 对抗拒绝、**0** 原始残留）、多平台 Release 工作流与上游官方 PR `moonbitlang/regexp.mbt#22`（**250/250** 双后端全绿） |
 
 ---
 

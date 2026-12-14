@@ -1,5 +1,6 @@
 import {
   "yzyqwd/moonleak/src/reporter",
+  "yzyqwd/moonleak/src/repro",
   "yzyqwd/moonleak/src/rules",
   "yzyqwd/moonleak/src/scanner",
   "yzyqwd/moonleak/src/sourcemap",

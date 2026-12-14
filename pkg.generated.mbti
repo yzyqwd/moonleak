@@ -4,6 +4,7 @@ package "yzyqwd/moonleak"
 import {
   "moonbitlang/core/debug",
   "yzyqwd/moonleak/src/reporter",
+  "yzyqwd/moonleak/src/repro",
   "yzyqwd/moonleak/src/rules",
   "yzyqwd/moonleak/src/scanner",
   "yzyqwd/moonleak/src/sourcemap",
@@ -22,6 +23,7 @@ pub struct Engine {
 pub fn Engine::default(include_pii? : Bool, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError
 pub fn Engine::from_ruleset(@rules.CompiledRuleset, options? : @scanner.ScanOptions) -> Self
 pub fn Engine::from_toml(String, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError
+pub fn Engine::minimize_repro(Self, String, (String) -> @repro.OracleResult, options? : @repro.ReproOptions) -> @repro.ReproReport raise @rules.RuleError
 pub fn Engine::redact(Self, String, file? : String, strategy? : @vault.RedactStrategy) -> (String, @vault.Vault)
 pub fn Engine::redact_with_map(Self, String, file? : String, strategy? : @vault.RedactStrategy, syntax? : @sourcemap.SyntaxMode) -> (String, @vault.Vault, @sourcemap.RedactionMap)
 pub fn Engine::redact_with_policy(Self, String, @vault.RedactPolicy, file? : String) -> (String, @vault.Vault)

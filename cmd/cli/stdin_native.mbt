@@ -81,3 +81,14 @@ fn write_vault_file_secure(
     err => Err(err.to_string())
   }
 }
+
+///|
+#borrow(cmd_buf)
+extern "C" fn exec_command_ffi(cmd_buf : Bytes, cmd_len : Int32) -> Int32 = "moonleak_exec_command"
+
+///|
+/// Execute a shell command on the native host and return its normalized exit code.
+fn exec_shell_command(cmd : String) -> Int32 {
+  let bytes = @utf8.encode(cmd[:])
+  exec_command_ffi(bytes, bytes.length())
+}

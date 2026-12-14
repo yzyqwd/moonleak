@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/regexp",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/sourcemap",
+}

@@ -139,6 +139,27 @@ pub fn Engine::redact_with_map(
 }
 
 ///|
+/// Minimize and synthesize a zero-residual fault-preserving reproduction sample
+/// (Route A) using structured Delta Debugging (`ddmin`), minimal relation-set search,
+/// and two-layer privacy residual auditing.
+pub fn Engine::minimize_repro(
+  self : Engine,
+  orig_text : String,
+  oracle : (String) -> @repro.OracleResult,
+  options~ : @repro.ReproOptions = @repro.ReproOptions::default(),
+) -> @repro.ReproReport raise @rules.RuleError {
+  let pii_scanner = @scanner.Scanner::default(include_pii=true)
+  let cred_scanner = self.scanner
+  @repro.minimize_and_reproduce(
+    orig_text,
+    pii_scanner,
+    cred_scanner,
+    oracle,
+    options~,
+  )
+}
+
+///|
 /// Format findings into Text, JSON, or OASIS SARIF 2.1.0.
 pub fn Engine::report(
   self : Engine,

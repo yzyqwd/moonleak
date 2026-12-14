@@ -31,3 +31,8 @@ fn write_vault_file_secure(
     err => Err(io_err_msg(err))
   }
 }
+
+///|
+fn exec_shell_command(_cmd : String) -> Int32 {
+  -1
+}

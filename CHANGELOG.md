@@ -17,14 +17,17 @@ All notable changes to **MoonLeak** are documented in this file.
 - **Diagnostic Traceability CLI (`moonleak locate`)**:
   - Bidirectional mapping via `--line/--col` or `--offset/--end-offset`, `--encoding utf16|utf8`, `--view`/`--orig` snapshot digest check, `--reverse`, and `--format text|json`.
 - **Formal Verification Kernel (`src/sourcemap/core`)**:
-  - Pure integer interval contract package enabled with `options("proof-enabled": true)` and verified in CI by `moon prove src/sourcemap/core` using Z3 (`10/10 goals proved`).
+  - Pure integer interval contract package enabled with `options("proof-enabled": true)` and verified in CI by `moon prove src/sourcemap/core` using Z3 (`12/12 goals proved`, including binary-search left-pruning soundness and 0-orig-length syntax-quote shift).
 - **Independent External-Parser Verification Suite (`tests/sourcemap_eval`)**:
-  - Verifies outputs using real Python `json`, PyYAML, and Node.js `JSON.parse` across 24 syntax-preservation configs, 32 UTF-16/UTF-8 diagnostic queries, and 10 adversarial rejection cases.
+  - Verifies outputs using real Python `json`, PyYAML, and Node.js `JSON.parse` across 32 syntax-preservation configs (including red-team holdout anchors/tags/compound scalars/block `|2`), 36 UTF-16/UTF-8 diagnostic queries, and 10 adversarial rejection cases.
+- **Fault-Preserving Privacy Minimal Reproducer (`src/repro`, `moonleak repro`, `tests/repro_eval`)**:
+  - Pure MoonBit `ddmin` minimizer + 6-relation lattice minimal-relation-set synthesizer + two-layer zero-residual privacy audit + flaky-oracle & unreproducible rejection.
+  - Verified in CI by `tests/repro_eval/eval_repro.py` running compiled native `cli.exe repro` against 12 heterogeneous external programs (SQLite, PyYAML, Node.js, Python validators: `10/10` clean-room pass vs `0/10` plain redaction, `10/10` 1-minimal, `2/2` rejections, `0` original residuals).
 - **WASM Playground Dual-Pane Diagnostic Traceability**:
-  - Added `redact_with_map_json`, `locate_view_span_json`, `locate_view_line_col_json`, and `restore_with_map_text` WASM exports (`132.5 KB gzip-9`, 0 external requests).
+  - Added `redact_with_map_json`, `locate_view_span_json`, `locate_view_line_col_json`, and `restore_with_map_text` WASM exports (`132.8 KB gzip-9`, 0 external requests).
   - Interactive dual-pane synchronized highlighting, syntax mode selector, UTF-16/UTF-8 switch, Map JSON drawer, and rejection test actions.
 - **Input-Side Streaming Redactor (`StreamRedactor`)**:
-  - Line-framed and multi-line PEM-block-aware `Engine::stream_redactor()` with bounded buffering and shared `Vault` deduplication for JSONL/log streams.
+  - Line-framed and multi-line PEM-block-aware `Engine::stream_redactor()` with strict bounded-memory rejection (`LineTooLong` / `BlockTooLong`, never leaking truncated raw fragments) and shared `Vault` deduplication.
 - **Cross-Platform Release Workflow (`.github/workflows/release.yml`)**:
   - Automated Linux x64, macOS arm64, Windows x64 native CLI + WASM-GC release pipeline on `v*` tags.
 

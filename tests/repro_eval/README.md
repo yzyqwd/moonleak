@@ -1,0 +1,32 @@
+# External-Program Verification Suite for `moonleak repro` (`tests/repro_eval`)
+
+This directory provides an **independent 12-case external-program verification suite** for MoonLeak's fault-preserving privacy minimal reproducer (`src/repro` + `moonleak repro`).
+
+All minimization (`ddmin`), relation-lattice search, format-valid synthetic generation, determinism verification, and two-layer zero-residual auditing run inside the **compiled pure MoonBit native CLI (`cli.exe repro`)**. This Python harness only provides 12 heterogeneous external failure oracles (real SQLite, PyYAML, Node.js, and Python validators) and performs independent clean-room replay & residual verification.
+
+## Test Matrix (10 Reproducible + 2 Adversarial Rejections)
+
+1. `01_pdf_case_collision`: Email importer case-insensitive index collision (`CaseEq`)
+2. `02_pdf_plus_tag_collision`: Email `+tag` normalization index collision (`PlusTagEq`)
+3. `03_sqlite_unique_constraint`: Real SQLite `UNIQUE(email)` constraint violation (`ExactEq`)
+4. `04_sqlite_fk_cross_record_overdraft`: Real SQLite `PRAGMA foreign_keys = ON` cross-record credit overdraft (`ExactEq`)
+5. `05_domain_seat_quota_exceeded`: Multi-tenant per-domain seat quota limit (`DomainEq`)
+6. `06_node_token_length_overflow`: Node.js column-width overflow validator (`LengthProfile`)
+7. `07_surrogate_emoji_crash`: Non-BMP UTF-16 surrogate pair parser crash (`CharClassProfile`)
+8. `08_pyyaml_invalid_port_unrelated_secret`: Real PyYAML invalid port error unrelated to secrets (`[]` — 0 relational leakage)
+9. `09_node_negative_retry_with_pii`: Node.js negative retry count with PII email (`[]` — 0 relational leakage)
+10. `10_combo_long_email_case_collision`: Compound trigger requiring both case collision AND length > 28 (`[CaseEq, LengthProfile]`)
+11. `11_REJECT_flaky_oracle`: Non-deterministic oracle alternating pass/fail (must exit 1 with `rejected_flaky`, export no file)
+12. `12_REJECT_exact_secret_hash_unreproducible`: Failure hard-coupled to SHA-256 of an exact original email (must exit 1 with `rejected_unreproducible`, export no file)
+
+## How to Run
+
+```bash
+moon build --target native --release cmd/cli
+python tests/repro_eval/eval_repro.py
+```
+
+## Known Scope & Limitations
+
+- Supports line/record-level `ddmin` minimization (JSONL, YAML, log/config lines) and 6 generic relation predicates (`exact_eq`, `case_eq`, `plus_tag_eq`, `domain_eq`, `length_profile`, `char_class_profile`) plus arbitrary combinations discovered via greedy relation minimization.
+- Failures depending on cryptographic hashes or unmodeled secret-specific semantics are explicitly rejected (`rejected_unreproducible`) rather than fabricating misleading samples or leaking original values.

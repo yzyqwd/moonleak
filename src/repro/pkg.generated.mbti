@@ -1,0 +1,89 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/repro"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "moonbitlang/regexp",
+  "yzyqwd/moonleak/src/scanner",
+}
+
+// Values
+pub fn all_relations() -> Array[RelationKind]
+
+pub fn apply_occurrence_replacements(String, Array[(Int32, Int32, String)], Array[String]) -> String
+
+pub fn audit_zero_residual(String, Array[String], @scanner.Scanner) -> Result[Unit, String]
+
+pub fn ddmin_lines(Array[String], (Array[String]) -> Bool) -> Array[String]
+
+pub fn extract_sensitive_values(String, @scanner.Scanner, Array[String]) -> Array[String]
+
+pub fn find_occurrence_spans(String, Array[String]) -> Array[(Int32, Int32, String)]
+
+pub fn make_oracle_result(Int32, String, @regexp.Regexp?) -> OracleResult
+
+pub fn minimize_and_reproduce(String, @scanner.Scanner, @scanner.Scanner, (String) -> OracleResult, options? : ReproOptions) -> ReproReport
+
+pub fn split_lines_keepends(String) -> Array[String]
+
+pub fn synthesize_replacements(Array[String], Array[RelationKind]) -> Array[String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct OracleResult {
+  exit_code : Int32
+  output : String
+  matched_signature : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RelationKind {
+  ExactEq
+  CaseEq
+  PlusTagEq
+  DomainEq
+  LengthProfile
+  CharClassProfile
+}
+pub fn RelationKind::as_str(Self) -> String
+
+pub(all) struct ReproOptions {
+  sensitive_fields : Array[String]
+  require_nonzero_exit : Bool
+  determinism_runs : Int32
+  check_1_minimal : Bool
+}
+pub fn ReproOptions::default() -> Self
+
+pub struct ReproReport {
+  status : ReproStatus
+  orig_lines : Int32
+  reduced_lines : Int32
+  orig_digest : String
+  repro_digest : String
+  expected_signature : String
+  relations_kept : Array[RelationKind]
+  oracle_calls : Int32
+  is_1_minimal : Bool
+  repro_text : String
+  detail : String
+}
+pub fn ReproReport::to_json(Self) -> @json.Json
+pub fn ReproReport::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ReproStatus {
+  Reproduced
+  RejectedNotFailing
+  RejectedFlaky
+  RejectedUnreproducible
+  RejectedPrivacyResidual
+}
+pub fn ReproStatus::as_str(Self) -> String
+
+// Type aliases
+
+// Traits

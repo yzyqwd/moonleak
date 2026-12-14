@@ -11,6 +11,8 @@ fn print_usage() -> Unit {
     #|                                      Restore placeholders (file or stdin)
     #|  moonleak locate --map <map.json> [options]
     #|                                      Map diagnostic coordinates bidirectionally
+    #|  moonleak repro <file> --cmd "<cmd {file}>" [options]
+    #|                                      Minimize & anonymize a fault-preserving reproducer
     #|  moonleak rules [options]            List active detection rules
     #|  moonleak demo                       Run built-in scan & reversible redaction demo
     #|  moonleak version                    Show version
@@ -33,6 +35,10 @@ fn print_usage() -> Unit {
     #|  --encoding <utf16|utf8>             Coordinate unit for `locate` (default: utf16)
     #|  --view <file> / --orig <file>       Snapshot file for digest & char-boundary check
     #|  --reverse                           Map original -> redacted view in `locate`
+    #|  --cmd "<template>"                  External oracle command for `repro` (`{file}`)
+    #|  --expect-sig <regex>                Required failure stage/signature regex for `repro`
+    #|  --sensitive-field <name>            Extra JSON/JSONL field to anonymize in `repro`
+    #|  --report <path.json>                Write ReproReport JSON metadata (zero raw secrets)
     #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
     #|  --no-decode                         Disable Base64 / URL nested secret decoding
     #|  --no-ac                             Disable Aho-Corasick prefilter (benchmark ablation)
@@ -1239,6 +1245,306 @@ fn run_locate_cmd(args : Array[String]) -> Unit {
 }
 
 ///|
+fn repro_ext_of(path : String) -> String {
+  let n = path.length()
+  let mut last_dot = -1
+  let mut last_sep = -1
+  for i = 0; i < n; i = i + 1 {
+    let cu = path.code_unit_at(i).to_int()
+    if cu == 47 || cu == 92 {
+      last_sep = i
+    } else if cu == 46 {
+      last_dot = i
+    }
+  }
+  if last_dot > last_sep && n - last_dot <= 10 {
+    path[last_dot:n].to_owned()
+  } else {
+    ".tmp"
+  }
+}
+
+///|
+fn repro_random_hex() -> String {
+  let hex = "0123456789abcdef"
+  match os_random_bytes(6) {
+    Some(b) => {
+      let buf = StringBuilder()
+      for i = 0; i < b.length(); i = i + 1 {
+        let v = b[i].to_int()
+        let hi = (v >> 4) & 0xF
+        let lo = v & 0xF
+        buf.write_view(hex[hi:hi + 1])
+        buf.write_view(hex[lo:lo + 1])
+      }
+      buf.to_string()
+    }
+    None => "local01"
+  }
+}
+
+///|
+fn expand_repro_cmd(template : String, cand_path : String) -> String {
+  let needle = "{file}"
+  let n = template.length()
+  let m = needle.length()
+  let out = StringBuilder()
+  let mut i = 0
+  let mut replaced = false
+  while i < n {
+    if i + m <= n && template[i:i + m] == needle[:] {
+      out.write_string(cand_path)
+      i = i + m
+      replaced = true
+    } else {
+      out.write_view(template[i:i + 1])
+      i = i + 1
+    }
+  }
+  if !replaced {
+    out.write_string(" ")
+    out.write_string(cand_path)
+  }
+  out.to_string()
+}
+
+///|
+fn format_repro_report_text(rep : @repro.ReproReport) -> String {
+  let rel_buf = StringBuilder()
+  for i = 0; i < rep.relations_kept.length(); i = i + 1 {
+    if i > 0 {
+      rel_buf.write_string(", ")
+    }
+    rel_buf.write_string(rep.relations_kept[i].as_str())
+  }
+  let rels_str = if rep.relations_kept.length() == 0 {
+    "none (0 relational leakage)"
+  } else {
+    rel_buf.to_string()
+  }
+  "Status        : " +
+  rep.status.as_str() +
+  "\nLines         : " +
+  rep.orig_lines.to_string() +
+  " -> " +
+  rep.reduced_lines.to_string() +
+  " (1-minimal=" +
+  rep.is_1_minimal.to_string() +
+  ")\nSignature     : " +
+  rep.expected_signature +
+  "\nRelations Kept: " +
+  rels_str +
+  "\nOracle Calls  : " +
+  rep.oracle_calls.to_string() +
+  "\nDetail        : " +
+  rep.detail
+}
+
+///|
+fn run_repro_cmd(args : Array[String]) -> Unit {
+  let mut input_path : String? = None
+  let mut cmd_template : String? = None
+  let mut expect_sig : String? = None
+  let mut output_path : String? = None
+  let mut report_path : String? = None
+  let sensitive_fields : Array[String] = []
+  let mut format_json = false
+  let mut det_runs = 2
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--cmd" {
+      cmd_template = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--expect-sig" {
+      expect_sig = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--sensitive-field" {
+      sensitive_fields.push(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--report" {
+      report_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--runs" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) if n >= 2 => det_runs = n
+        _ => {
+          write_stderr_line("Error: `--runs` must be an integer >= 2")
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--format" {
+      let v = require_option_value(args, i, a)
+      if v == "json" || v == "JSON" {
+        format_json = true
+      } else if v == "text" || v == "TEXT" {
+        format_json = false
+      } else {
+        write_stderr_line(
+          "Error: unknown format `" +
+          v +
+          "` for `repro` (expected text or json)",
+        )
+        @env.exit(2)
+      }
+      i = i + 2
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
+    } else if !a.has_prefix("-") && input_path is None {
+      input_path = Some(a)
+      i = i + 1
+    } else if a.has_prefix("-") {
+      write_stderr_line("Error: unknown option for `repro`: `" + a + "`")
+      @env.exit(2)
+    } else {
+      write_stderr_line(
+        "Error: unexpected extra argument for `repro`: `" + a + "`",
+      )
+      @env.exit(2)
+    }
+  }
+  let in_file = match input_path {
+    Some(p) => p
+    None => {
+      write_stderr_line("Error: `repro` requires an input file path")
+      @env.exit(2)
+      ""
+    }
+  }
+  let tmpl = match cmd_template {
+    Some(c) => c
+    None => {
+      write_stderr_line("Error: `repro` requires --cmd \"<oracle command>\"")
+      @env.exit(2)
+      ""
+    }
+  }
+  let content = @fs.read_file_to_string(in_file) catch {
+    err => {
+      write_stderr_line(
+        "Error reading input `" + in_file + "`: " + io_err_msg(err),
+      )
+      @env.exit(2)
+      ""
+    }
+  }
+  let sig_regex : @regexp.Regexp? = match expect_sig {
+    Some(pat) => {
+      let compiled = @regexp.compile(pat[:]) catch {
+        err => {
+          write_stderr_line(
+            "Error compiling --expect-sig regex `" +
+            pat +
+            "`: " +
+            err.to_string(),
+          )
+          @env.exit(2)
+          return
+        }
+      }
+      Some(compiled)
+    }
+    None => None
+  }
+  let pii_scanner = @scanner.Scanner::default(include_pii=true) catch {
+    err => {
+      write_stderr_line("Error loading scanner: " + err.message())
+      @env.exit(2)
+      return
+    }
+  }
+  let cred_scanner = @scanner.Scanner::default(include_pii=false) catch {
+    err => {
+      write_stderr_line("Error loading scanner: " + err.message())
+      @env.exit(2)
+      return
+    }
+  }
+  let token = repro_random_hex()
+  let cand_path = ".moonleak_repro_" + token + repro_ext_of(in_file)
+  let out_path = ".moonleak_repro_" + token + ".out"
+
+  let oracle = fn(candidate_text : String) -> @repro.OracleResult {
+    @fs.write_string_to_file(cand_path, candidate_text) catch {
+      err =>
+        return {
+          exit_code: -1,
+          output: "write error: " + io_err_msg(err),
+          matched_signature: None,
+        }
+    }
+    let expanded = expand_repro_cmd(tmpl, cand_path)
+    let wrapped = "(" + expanded + ") > " + out_path + " 2>&1"
+    let rc = exec_shell_command(wrapped)
+    let captured = @fs.read_file_to_string(out_path) catch { _ => "" }
+    @repro.make_oracle_result(rc, captured, sig_regex)
+  }
+
+  let report = @repro.minimize_and_reproduce(
+    content,
+    pii_scanner,
+    cred_scanner,
+    oracle,
+    options={
+      ..@repro.ReproOptions::default(),
+      sensitive_fields,
+      determinism_runs: det_runs,
+    },
+  )
+
+  // Clean up temporary candidate and capture files
+  @fs.remove_file(cand_path) catch {
+    _ => ()
+  }
+  @fs.remove_file(out_path) catch {
+    _ => ()
+  }
+
+  // Only write minimal repro sample when status is Reproduced (zero residual passed)
+  match (report.status, output_path) {
+    (Reproduced, Some(op)) =>
+      @fs.write_string_to_file(op, report.repro_text) catch {
+        err => {
+          write_stderr_line(
+            "Error writing repro output `" + op + "`: " + io_err_msg(err),
+          )
+          @env.exit(2)
+        }
+      }
+    _ => ()
+  }
+  match report_path {
+    Some(rp) =>
+      @fs.write_string_to_file(rp, report.to_json_string()) catch {
+        err => {
+          write_stderr_line(
+            "Error writing repro report `" + rp + "`: " + io_err_msg(err),
+          )
+          @env.exit(2)
+        }
+      }
+    None => ()
+  }
+
+  let rendered = if format_json {
+    report.to_json_string()
+  } else {
+    format_repro_report_text(report)
+  }
+  println(rendered)
+  match report.status {
+    Reproduced => ()
+    _ => @env.exit(1)
+  }
+}
+
+///|
 fn run_rules_cmd(args : Array[String]) -> Unit {
   let mut rules_path : String? = None
   let mut include_pii = false
@@ -1302,6 +1608,7 @@ fn main {
     "redact" => run_redact_cmd(rest)
     "restore" => run_restore_cmd(rest)
     "locate" => run_locate_cmd(rest)
+    "repro" => run_repro_cmd(rest)
     "rules" => run_rules_cmd(rest)
     "demo" => run_demo()
     "version" | "--version" | "-v" => println("moonleak " + @moonleak.version())
