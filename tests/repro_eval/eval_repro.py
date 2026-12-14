@@ -327,6 +327,22 @@ for raw in open(sys.argv[1], encoding='utf-8'):
 sys.exit(0)
 """
 
+    scripts["multiline_generic_tail_diff.py"] = """
+import json, sys
+lines = [ln.strip() for ln in open(sys.argv[1], encoding='utf-8') if ln.strip()]
+if not lines or not lines[0].startswith('{"header"'):
+    print('MISSING_HEADER', file=sys.stderr)
+    print('Validation failed', file=sys.stderr)
+    sys.exit(1)
+for raw in lines[1:]:
+    obj = json.loads(raw)
+    if obj.get('port', 0) > 65535 and 'privcorp.internal' in obj.get('email', ''):
+        print('INVALID_PORT', file=sys.stderr)
+        print('Validation failed', file=sys.stderr)
+        sys.exit(1)
+sys.exit(0)
+"""
+
     paths: dict[str, Path] = {}
     for name, body in scripts.items():
         p = odir / name
@@ -569,7 +585,7 @@ def main() -> int:
                 "ERROR",
             ),
             (
-                "15_REJECT_no_expect_sig_same_exit1_diff_err",
+                "15_REJECT_auto_sig_same_exit1_diff_err",
                 "rejected_unreproducible",
                 "same_exit1.jsonl",
                 ["email"],
@@ -577,7 +593,7 @@ def main() -> int:
                 '{"id":1,"email":"ops@privcorp.internal"}\n',
                 f'{py} "{O["same_exit1_diff_msg.py"]}" {{file}}',
                 lambda p: [sys.executable, str(O["same_exit1_diff_msg.py"]), str(p)],
-                "",  # Intentionally omit --expect-sig to test normalized error-line anti-conflation
+                "__AUTO_SIG__",  # Opt into experimental --auto-sig to verify normalized error-line anti-conflation
             ),
             (
                 "16_REJECT_empty_input_also_fails",
@@ -591,7 +607,7 @@ def main() -> int:
                 "ERR_EMPTY_OR_BROKEN_ENV",
             ),
             (
-                "17_REJECT_no_expect_sig_node_footer_diff_err",
+                "17_REJECT_auto_sig_node_footer_diff_err",
                 "rejected_unreproducible",
                 "node_footer.jsonl",
                 ["email"],
@@ -599,10 +615,10 @@ def main() -> int:
                 '{"id":1,"email":"ops@privcorp.internal"}\n',
                 f'node "{O["node_footer_diff_err.js"]}" {{file}}',
                 lambda p: ["node", str(O["node_footer_diff_err.js"]), str(p)],
-                "",
+                "__AUTO_SIG__",
             ),
             (
-                "18_REJECT_no_expect_sig_quoted_errcode_diff",
+                "18_REJECT_auto_sig_quoted_errcode_diff",
                 "rejected_unreproducible",
                 "quoted_err.jsonl",
                 ["email"],
@@ -610,7 +626,29 @@ def main() -> int:
                 '{"id":1,"email":"ops@privcorp.internal"}\n',
                 f'{py} "{O["quoted_and_errcode_diff.py"]}" {{file}}',
                 lambda p: [sys.executable, str(O["quoted_and_errcode_diff.py"]), str(p)],
-                "",
+                "__AUTO_SIG__",
+            ),
+            (
+                "19_REJECT_missing_expect_sig_cli_guard",
+                "cli_exit_2",
+                "missing_sig.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"ops@privcorp.internal"}\n',
+                f'{py} "{O["same_exit1_diff_msg.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["same_exit1_diff_msg.py"]), str(p)],
+                "",  # Neither --expect-sig nor --auto-sig -> CLI must refuse (exit 2)
+            ),
+            (
+                "20_REJECT_auto_sig_multiline_generic_tail",
+                "rejected_unreproducible",
+                "ml_tail.jsonl",
+                ["email"],
+                [],
+                '{"header":"v1"}\n{"email":"ops@privcorp.internal","port":99999}\n',
+                f'{py} "{O["multiline_generic_tail_diff.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["multiline_generic_tail_diff.py"]), str(p)],
+                "__AUTO_SIG__",
             ),
         ]
 
@@ -623,7 +661,7 @@ def main() -> int:
         failures: list[str] = []
 
         print("=" * 90)
-        print("MoonLeak Pure-MoonBit CLI `repro` — 18-Case External-Program Verification Report")
+        print("MoonLeak Pure-MoonBit CLI `repro` — 20-Case External-Program Verification Report")
         print("=" * 90)
 
         for name, expect_repro, fname, fields, forbidden, content, cmd_tmpl, direct_fn, sig in cases:
@@ -642,12 +680,24 @@ def main() -> int:
                 "--format",
                 "json",
             ]
-            if sig:
+            if sig == "__AUTO_SIG__":
+                args.append("--auto-sig")
+            elif sig:
                 args.extend(["--expect-sig", sig])
             for fld in fields:
                 args.extend(["--sensitive-field", fld])
 
             proc = subprocess.run(args, capture_output=True, check=False, cwd=str(tmp))
+            if expect_repro == "cli_exit_2":
+                reject_total += 1
+                if proc.returncode == 2 and not out_path.exists():
+                    reject_ok += 1
+                    print(f"[PASS] {name:38s} | status=cli_exit_2 (requires --expect-sig)")
+                else:
+                    failures.append(
+                        f"{name}: expected CLI exit 2 without --expect-sig/--auto-sig, got rc={proc.returncode} file_exists={out_path.exists()}"
+                    )
+                continue
             stdout_txt = proc.stdout.decode("utf-8", errors="replace").strip()
             try:
                 rep = json.loads(stdout_txt)
@@ -750,7 +800,7 @@ def main() -> int:
             for f in failures:
                 print("  -", f)
             return 1
-        print("\nALL 18 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
+        print("\nALL 20 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
         return 0
 
 

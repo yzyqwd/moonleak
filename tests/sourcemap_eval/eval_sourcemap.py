@@ -1415,7 +1415,7 @@ def run_vault_safety_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
     assert p.returncode == 0, p.stderr.decode()
 
     passed = 0
-    total = 5
+    total = 8
     failures: list[str] = []
 
     # 1. Wrong vault with non-matching rule (C has AWS, A has OpenAI) + --delete-vault
@@ -1437,13 +1437,25 @@ def run_vault_safety_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
     else:
         failures.append(f"[VAULT R1-2] colliding vault with --map must be rejected: rc={p2.returncode} exists={b_vault.exists()} out={out2.exists()}")
 
-    # 3. Wrong vault with COLLIDING placeholder name WITHOUT --map + --delete-vault
-    out3 = tmp / "v_out3.yaml"
-    p3 = run_cli(cli, ["restore", str(a_view), "--vault", str(b_vault), "--delete-vault", "--output", str(out3)])
-    if p3.returncode == 1 and b_vault.exists() and not out3.exists():
+    # 3. R1.1: TWO BYTE-IDENTICAL redacted JSON files (`alice` vs `bobby` -> same view_digest!)
+    #    Restoring A's redacted file with B's vault WITHOUT --map + --delete-vault MUST fail & preserve Vault B!
+    id_a = tmp / "r11_a.json"
+    id_a_view = tmp / "r11_a.redacted.json"
+    id_a_vault = tmp / "r11_a.vault.json"
+    id_b = tmp / "r11_b.json"
+    id_b_view = tmp / "r11_b.redacted.json"
+    id_b_vault = tmp / "r11_b.vault.json"
+    id_a.write_bytes(b'{"owner":"alice@moonlab.test","timeout":30}\n')
+    id_b.write_bytes(b'{"owner":"bobby@moonlab.test","timeout":30}\n')
+    assert run_cli(cli, ["redact", str(id_a), "--pii", "--syntax", "json", "--vault", str(id_a_vault), "--output", str(id_a_view)]).returncode == 0
+    assert run_cli(cli, ["redact", str(id_b), "--pii", "--syntax", "json", "--vault", str(id_b_vault), "--output", str(id_b_view)]).returncode == 0
+    assert id_a_view.read_bytes() == id_b_view.read_bytes(), "R1.1 sanity: redacted outputs must be byte-identical"
+    out3 = tmp / "v_out3.json"
+    p3 = run_cli(cli, ["restore", str(id_a_view), "--vault", str(id_b_vault), "--delete-vault", "--output", str(out3)])
+    if p3.returncode == 1 and id_b_vault.exists() and not out3.exists():
         passed += 1
     else:
-        failures.append(f"[VAULT R1-3] colliding vault without --map must refuse --delete-vault: rc={p3.returncode} exists={b_vault.exists()} out={out3.exists()}")
+        failures.append(f"[VAULT R1.1] byte-identical redacted doc without --map must refuse --delete-vault: rc={p3.returncode} exists={id_b_vault.exists()} out={out3.exists()}")
 
     # 4. Empty vault on redacted doc + --delete-vault
     out4 = tmp / "v_out4.yaml"
@@ -1463,6 +1475,45 @@ def run_vault_safety_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
         passed += 1
     else:
         failures.append(f"[VAULT R1-5] valid restore --delete-vault failed: rc={p5.returncode} exists={a_vault.exists()} err={p5.stderr.decode()}")
+
+    # 6. R1.2: AI-edited file (one of two emails deleted) + correct --map + --vault + --delete-vault
+    #    MUST write restored remaining email (exit 0) AND MUST PRESERVE Vault file on disk!
+    ed_orig = tmp / "r12_orig.json"
+    ed_view = tmp / "r12_view.json"
+    ed_map = tmp / "r12.map.json"
+    ed_vault = tmp / "r12.vault.json"
+    ed_orig.write_bytes(b'{"primary":"alice@moonlab.test","backup":"bob@moonlab.test"}\n')
+    assert run_cli(cli, ["redact", str(ed_orig), "--pii", "--syntax", "json", "--map", str(ed_map), "--vault", str(ed_vault), "--output", str(ed_view)]).returncode == 0
+    ed_modified = tmp / "r12_ai_edited.json"
+    ed_modified.write_bytes(b'{"primary":"{{MOONLEAK_PII_EMAIL_1}}"}\n')
+    out6 = tmp / "v_out6.json"
+    p6 = run_cli(cli, ["restore", str(ed_modified), "--map", str(ed_map), "--vault", str(ed_vault), "--delete-vault", "--output", str(out6)])
+    if p6.returncode == 0 and out6.exists() and b"alice@moonlab.test" in out6.read_bytes() and ed_vault.exists():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1.2] AI-edited restore must output AND preserve vault: rc={p6.returncode} out={out6.exists()} vault_exists={ed_vault.exists()} err={p6.stderr.decode()}")
+
+    # 7. R7 (with --map): Config legitimately containing `MOONLEAK_VAULT_KEY` restores losslessly
+    r7_orig = tmp / "r7_orig.json"
+    r7_view = tmp / "r7_view.json"
+    r7_map = tmp / "r7.map.json"
+    r7_vault = tmp / "r7.vault.json"
+    r7_orig.write_bytes(b'{"owner":"alice@moonlab.test","keyEnv":"MOONLEAK_VAULT_KEY"}\n')
+    assert run_cli(cli, ["redact", str(r7_orig), "--pii", "--syntax", "json", "--map", str(r7_map), "--vault", str(r7_vault), "--output", str(r7_view)]).returncode == 0
+    out7 = tmp / "v_out7.json"
+    p7 = run_cli(cli, ["restore", str(r7_view), "--map", str(r7_map), "--vault", str(r7_vault), "--output", str(out7)])
+    if p7.returncode == 0 and out7.exists() and out7.read_bytes() == r7_orig.read_bytes():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R7-map] legitimate MOONLEAK_VAULT_KEY rejected: rc={p7.returncode} err={p7.stderr.decode()}")
+
+    # 8. R7 (without --map, best-effort): `MOONLEAK_VAULT_KEY` still restores cleanly without false positive
+    out8 = tmp / "v_out8.json"
+    p8 = run_cli(cli, ["restore", str(r7_view), "--vault", str(r7_vault), "--output", str(out8)])
+    if p8.returncode == 0 and out8.exists() and out8.read_bytes() == r7_orig.read_bytes():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R7-nomap] legitimate MOONLEAK_VAULT_KEY rejected without --map: rc={p8.returncode} err={p8.stderr.decode()}")
 
     return total, passed, failures
 

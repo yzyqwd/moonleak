@@ -256,40 +256,6 @@ fn is_noise_diagnostic_line(trimmed : String) -> Bool {
 }
 
 ///|
-fn has_diagnostic_signal(s : String) -> Bool {
-  let low = ascii_lower_sig(s)
-  low.contains("error") ||
-  low.contains("exception") ||
-  low.contains("err_") ||
-  low.contains("fatal") ||
-  low.contains("panic") ||
-  low.contains("failed") ||
-  low.contains("invalid") ||
-  low.contains("conflict") ||
-  low.contains("collision") ||
-  low.contains("overflow") ||
-  low.contains("violation") ||
-  low.contains("constraint") ||
-  low.contains("assert") ||
-  low.contains("denied") ||
-  low.contains("timeout")
-}
-
-///|
-fn ascii_lower_sig(s : String) -> String {
-  let buf = StringBuilder()
-  for ch in s {
-    let cp = ch.to_int()
-    if cp >= 65 && cp <= 90 {
-      buf.write_char((cp + 32).unsafe_to_char())
-    } else {
-      buf.write_char(ch)
-    }
-  }
-  buf.to_string()
-}
-
-///|
 fn match_ci_word_prefix(s : String, pos : Int32, word : String) -> Bool {
   let n = s.length()
   let m = word.length()
@@ -513,57 +479,74 @@ fn normalize_diagnostic_line(line : String) -> String {
 }
 
 ///|
-/// Extract and selectively normalize the diagnostic failure signature from `output`
-/// when `--expect-sig` is omitted.
-/// - Skips runtime footer banners (`Node.js v...`), caret lines (`^`), and raw stack frames.
+/// Extract and selectively normalize a multi-line diagnostic failure signature from `output`
+/// when experimental `--auto-sig` is enabled.
+/// - Skips runtime footer banners (`Node.js v...`), caret lines (`^`), raw stack frames,
+///   and indented source echoes immediately following `File "..."` Python frames.
+/// - Combines all remaining diagnostic lines (up to 4 unique lines, joined with ` || `)
+///   so a generic trailing summary like `Validation failed` NEVER hides an earlier specific
+///   fault line such as `INVALID_PORT` vs `MISSING_HEADER`.
 /// - Normalizes ONLY genuinely volatile data (`.moonleak_repro_*` temp paths, email/token
 ///   payloads, line/col/row offsets, hex addresses) while PRESERVING error codes (`ERR_101`
-///   vs `ERR_202`), quoted field names (`KeyError: 'email'` vs `'port'`), and JSON error tags
-///   so distinct failures are never collapsed into the same signature.
+///   vs `ERR_202`), quoted field names (`KeyError: 'email'` vs `'port'`), and JSON error tags.
 pub fn normalize_error_signature(exit_code : Int32, output : String) -> String? {
   if exit_code == 0 {
     return None
   }
   let raw_lines = split_lines_keepends(output)
   let candidates : Array[String] = []
+  let mut skip_next_py_source_echo = false
   for raw in raw_lines {
     let trimmed = raw.trim().to_owned()
-    if trimmed.length() > 0 && !is_noise_diagnostic_line(trimmed) {
-      candidates.push(trimmed)
+    if trimmed.length() == 0 {
+      skip_next_py_source_echo = false
+      continue
+    }
+    if trimmed.has_prefix("File \"") {
+      skip_next_py_source_echo = true
+      continue
+    }
+    if skip_next_py_source_echo {
+      skip_next_py_source_echo = false
+      // Indented source-code echo line in Python traceback (not the exception line)
+      if raw.has_prefix("    ") || raw.has_prefix("\t") {
+        continue
+      }
+    }
+    if is_noise_diagnostic_line(trimmed) {
+      continue
+    }
+    let norm = normalize_diagnostic_line(trimmed)
+    if norm.length() > 0 && !candidates.contains(norm) {
+      candidates.push(norm)
     }
   }
   if candidates.length() == 0 {
     // Empty or noise-only output with non-zero exit cannot distinguish error types safely
     return None
   }
-  // Prefer the last line carrying an explicit error/diagnostic signal; else last non-noise line
-  let mut chosen_idx = candidates.length() - 1
-  for idx = candidates.length() - 1; idx >= 0; idx = idx - 1 {
-    if has_diagnostic_signal(candidates[idx]) {
-      chosen_idx = idx
-      break
-    }
-  }
-  let primary = normalize_diagnostic_line(candidates[chosen_idx])
-  if primary.length() == 0 {
-    return None
-  }
-  // If the primary line is an overly generic single token (e.g. bare "ERROR"), include
-  // the adjacent diagnostic line for disambiguation.
-  let combined = if primary.length() <= 12 &&
-    !primary.contains(" ") &&
-    !primary.contains(":") &&
-    chosen_idx > 0 {
-    let prev = normalize_diagnostic_line(candidates[chosen_idx - 1])
-    if prev.length() > 0 {
-      prev + " | " + primary
-    } else {
-      primary
+  // Keep up to 4 diagnostic lines (first 2 + last 2 if longer) to capture both
+  // root-cause headers (`INVALID_PORT`) and trailing summaries (`Validation failed`).
+  let selected : Array[String] = []
+  let total = candidates.length()
+  if total <= 4 {
+    for c in candidates {
+      selected.push(c)
     }
   } else {
-    primary
+    selected.push(candidates[0])
+    selected.push(candidates[1])
+    selected.push(candidates[total - 2])
+    selected.push(candidates[total - 1])
   }
-  Some("exit=" + exit_code.to_string() + "|" + combined)
+  let buf = StringBuilder()
+  for idx = 0; idx < selected.length(); idx = idx + 1 {
+    if idx > 0 {
+      buf.write_string(" || ")
+    }
+    buf.write_string(selected[idx])
+  }
+  Some("exit=" + exit_code.to_string() + "|" + buf.to_string())
 }
 
 ///|

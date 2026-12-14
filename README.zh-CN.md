@@ -85,7 +85,7 @@ moonleak/
 ├── tests/
 │   ├── fixtures/           # 240 样本分类 Gitleaks 对拍评测套件
 │   ├── sourcemap_eval/     # Python json / PyYAML / Node.js 独立外部解析器验证套件
-│   └── repro_eval/         # 18 项异构真实外部程序 `moonleak repro` 验证套件
+│   └── repro_eval/         # 20 项异构真实外部程序 `moonleak repro` 验证套件
 ├── bench/                  # 可复现同机吞吐（MB/s）、消融与 WASM 体积基准套件
 └── docs/                   # 项目申报书、架构与设计文档
 ```
@@ -188,7 +188,7 @@ let safe_stream = sr.push(incoming_chunk) + sr.finish()
 | 真实报错/AST 诊断坐标精确回溯（18 文档 × UTF-16/UTF-8） | 10 / 36（27.8%） | **36 / 36（100.0%）** |
 | 静默错位（Silent Misalignments） | 26 / 36 | **0** |
 | 严格边界拒绝测试（14 类对抗查询，含无快照非 ASCII 与 CRLF 分裂） | — | **14 / 14（100.0%）** |
-| 错误 Vault 拒收与 `--delete-vault` 防误删保护（5 类对抗实测） | — | **5 / 5（100.0%）** |
+| 错误 Vault 拒收与 `--delete-vault` 三态保护（8 类对抗实测，含同摘要碰撞/AI 编辑/环境变量名） | — | **8 / 8（100.0%）** |
 
 ### 独立外部程序 `moonleak repro` 保故障最小复现验证
 
@@ -198,7 +198,7 @@ let safe_stream = sr.push(incoming_chunk) + sr.finish()
 | :--- | ---: | ---: |
 | 干净目录 2 次确定性复现（11 类异构真实故障，含正交多关系组合） | 0 / 11（0.0%） | **11 / 11（100.0%）** |
 | 干净目录独立 1-Minimality 复核（Python 逐行删含 1→0 实测故障消失） | — | **11 / 11（100.0%）** |
-| 对抗拒绝用例（Flaky、原值哈希、退出码失配、Node 尾行/引号/错误码防混淆、空输入空洞失败） | — | **7 / 7（100.0%，拒绝导出文件）** |
+| 对抗拒绝用例（Flaky、原值哈希、退出码失配、默认必传 `--expect-sig` 门禁、`--auto-sig` 多行/Node 尾行/引号/错误码防混淆、空输入空洞失败） | — | **9 / 9（100.0%，拒绝导出文件）** |
 | 导出样本原始敏感值残留（含邮箱 `+tag` 与 JSON 转义字段） | — | **0** |
 
 ### 上游 MoonBit 生态回馈
@@ -212,8 +212,8 @@ let safe_stream = sr.push(incoming_chunk) + sr.finish()
 - [x] **M1–M4**：纯 MoonBit 扁平 DFA Aho-Corasick（`src/ac`）、香农熵引擎（`src/entropy`）、222/222 Gitleaks TOML 编译器（`src/rules`）、扫描与 Git Unified Diff 引擎（`src/scanner`）、可逆 `Vault`、SARIF 2.1.0 报告器与 Native CLI
 - [x] **M5–M6**：Base64/URL 嵌套解码、GitHub CRC32 / JWT 离线校验、`StreamRestorer` 流式还原、CLI 静态加密 Vault（`PBKDF2+ChaCha20+HMAC-SHA256`，`0600`）、LLM 漂移宽容还原与 240 样本 Gitleaks 对拍套件
 - [x] **M7–M8**：零上传离线 WASM Playground 上线 GitHub Pages、同机 Gitleaks v8.30.1 吞吐与 AC 消融压测、确定性属性测试及 GitHub Action / pre-commit 模板
-- [x] **M9（Route C — 语法保持 SourceMap 与形式化验证）**：`O(log S)` 双向 UTF-8/UTF-16 `RedactionMap`（含 CRLF/无快照非 ASCII 边界拒绝、`vault_digest` 绑定与反序列化不变量校验）、文档级多行 JSON/YAML 语法保持（锚点/标签/块标量 `|2`/多行纯文本与引号/多行流集合）、`moonleak locate`、`moon prove` + Z3 形式化验证（`src/sourcemap/core` **12/12** goals CI 实证）、39 配置外部解析器 + 5 项 Vault 防误删验证集、双栏联动 WASM Playground（`134.7 KB gzip-9`）与严格超限拒绝的 `StreamRedactor`
-- [x] **M10（Route A — 保故障最小脱敏复现器）**：纯 MoonBit `src/repro`（记忆化 `ddmin` + 严格正交 6 关系格 + 合成后再缩减 + 精确退出码/精选归一报错行防异错混淆 + `--forbid-sig` + 双层零残留审计）、`moonleak repro` CLI、18 项外部程序 CI 验证套件（**11/11** 干净目录复现与独立 1-minimality 复核 + **7/7** 精确拒绝）、多平台 Release 工作流与上游官方 PR `moonbitlang/regexp.mbt#22`（**257/257** 双端测试全绿）
+- [x] **M9（Route C — 语法保持 SourceMap 与形式化验证）**：`O(log S)` 双向 UTF-8/UTF-16 `RedactionMap`（含 CRLF/无快照非 ASCII 边界拒绝、三态恢复校验 `ExactSnapshotVerified`/`EditedBestEffort`/`Rejected`、`vault_digest` 绑定与反序列化不变量校验）、文档级多行 JSON/YAML 语法保持（锚点/标签/块标量 `|2`/多行纯文本与引号/多行流集合）、`moonleak locate`、`moon prove` + Z3 形式化验证（`src/sourcemap/core` **12/12** goals CI 实证）、39 配置外部解析器 + 8 项 Vault 防误删验证集、双栏联动 WASM Playground（`134.7 KB gzip-9`）与严格超限拒绝的 `StreamRedactor`
+- [x] **M10（Route A — 保故障最小脱敏复现器）**：纯 MoonBit `src/repro`（记忆化 `ddmin` + 严格正交 6 关系格 + 合成后再缩减 + 默认强制 `--expect-sig` + 实验性多行 `--auto-sig` + `--forbid-sig` + 双层零残留审计）、`moonleak repro` CLI、20 项外部程序 CI 验证套件（**11/11** 干净目录复现与独立 1-minimality 复核 + **9/9** 精确拒绝）、多平台 Release 工作流与上游官方 PR `moonbitlang/regexp.mbt#22`（**257/257** 双端测试全绿）
 
 ---
 

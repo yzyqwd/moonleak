@@ -587,4 +587,15 @@ test "repro R2 regression: normalize_error_signature distinguishes Node footer, 
     1, "DuplicateEmailError: collision on 'User1@c1.invalid' in .moonleak_repro_ff0011.jsonl at line 2\n",
   )
   assert_eq(same_orig, same_syn)
+
+  // 5. Multi-line output sharing a generic trailing summary (`Validation failed`) MUST NOT collide
+  let ml_port = @repro.normalize_error_signature(
+    1, "INVALID_PORT\nValidation failed\n",
+  )
+  let ml_hdr = @repro.normalize_error_signature(
+    1, "MISSING_HEADER\nValidation failed\n",
+  )
+  assert_eq(ml_port, Some("exit=1|INVALID_PORT || Validation failed"))
+  assert_eq(ml_hdr, Some("exit=1|MISSING_HEADER || Validation failed"))
+  assert_true(ml_port != ml_hdr)
 }

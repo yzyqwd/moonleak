@@ -85,7 +85,7 @@ moonleak/
 ├── tests/
 │   ├── fixtures/           # 240-sample categorized Gitleaks parity suite
 │   ├── sourcemap_eval/     # Independent Python json / PyYAML / Node.js verification suite
-│   └── repro_eval/         # 18-case external-program verification suite for `moonleak repro`
+│   └── repro_eval/         # 20-case external-program verification suite for `moonleak repro`
 ├── bench/                  # Reproducible throughput (MB/s), ablation & WASM benchmarks
 └── docs/                   # Proposal, architecture & design docs
 ```
@@ -188,7 +188,7 @@ let safe_chunk = sr.push(incoming_chunk) + sr.finish()
 | Diagnostic Coordinate Recovery (18 docs × UTF-16 & UTF-8) | 10 / 36 (27.8%) | **36 / 36 (100.0%)** |
 | Silent Misalignments | 26 / 36 | **0** |
 | Strict Boundary Rejection (14 adversarial queries, incl. no-snapshot & CRLF splits) | — | **14 / 14 (100.0%)** |
-| Wrong-Vault Rejection & `--delete-vault` Protection (5 adversarial checks) | — | **5 / 5 (100.0%)** |
+| Wrong-Vault Rejection & `--delete-vault` Protection (8 adversarial checks, incl. R1.1/R1.2/R7) | — | **8 / 8 (100.0%)** |
 
 ### Independent External-Program Verification for `moonleak repro`
 
@@ -198,7 +198,7 @@ let safe_chunk = sr.push(incoming_chunk) + sr.finish()
 | :--- | ---: | ---: |
 | Clean-Room 2× Deterministic Reproduction (11 heterogeneous bugs, incl. orthogonal multi-relation) | 0 / 11 (0.0%) | **11 / 11 (100.0%)** |
 | 1-Minimality Independently Verified in Clean Room (deleting any line—incl. 1→0—clears failure) | — | **11 / 11 (100.0%)** |
-| Adversarial Rejections (flaky, hash-coupled, exit-code mismatch, Node footer/quoted/code anti-conflation, vacuous empty-input) | — | **7 / 7 (100.0%, no file exported)** |
+| Adversarial Rejections (flaky, hash-coupled, exit-code mismatch, required `--expect-sig` guard, `--auto-sig` multi-line/Node/quoted/code anti-conflation, vacuous empty-input) | — | **9 / 9 (100.0%, no file exported)** |
 | Original Sensitive Residuals in Exported Samples (incl. email `+tag` & JSON-escaped fields) | — | **0** |
 
 ### Upstream MoonBit Ecosystem Contribution
@@ -212,8 +212,8 @@ let safe_chunk = sr.push(incoming_chunk) + sr.finish()
 - [x] **M1–M4**: Flat-DFA Aho-Corasick (`src/ac`), Shannon entropy (`src/entropy`), 222/222 Gitleaks TOML compiler (`src/rules`), scanning & Git Unified Diff engine (`src/scanner`), reversible `Vault`, SARIF 2.1.0 reporter, and Native CLI
 - [x] **M5–M6**: Nested Base64/URL decoding, offline GitHub CRC32 / JWT validators, `StreamRestorer`, encrypted-at-rest Vault (`PBKDF2+ChaCha20+HMAC-SHA256`, `0600`), tolerant drift restoration, and 240-fixture Gitleaks parity suite
 - [x] **M7–M8**: Zero-upload browser WASM Playground on GitHub Pages, same-host Gitleaks v8.30.1 throughput & AC ablation benchmarks, deterministic property tests, and GitHub Action / pre-commit templates
-- [x] **M9 (Route C — Syntax-Preserving SourceMap & Formal Verification)**: Bidirectional UTF-8 / UTF-16 `RedactionMap` with `O(log S)` lookup, CRLF/no-snapshot boundary enforcement, `vault_digest` binding & strict JSON invariant validation (`src/sourcemap`), document-level multiline JSON/YAML syntax preservation (anchors, tags, block `|2`, multiline plain/quoted/flow scalars), `moonleak locate` CLI, formal verification kernel (`src/sourcemap/core`, **12/12** goals proved by Z3 in CI), 39-config external-parser + 5-check vault-safety verification suite, dual-pane WASM Playground (`134.7 KB gzip-9`), and strict bounded `StreamRedactor`
-- [x] **M10 (Route A — Fault-Preserving Privacy Minimal Reproducer)**: Pure MoonBit `src/repro` (memoized `ddmin` + strictly orthogonal 6-relation lattice + post-synthesis minimization + exact exit-code & selective error-line anti-conflation + `--forbid-sig` + two-layer zero-residual privacy audit), `moonleak repro` CLI, 18-case external-program CI suite (**11/11** clean-room pass & independent 1-minimality verification + **7/7** exact rejections), cross-platform release workflow, and upstream PR `moonbitlang/regexp.mbt#22` *(**257/257** dual-target tests passing)*
+- [x] **M9 (Route C — Syntax-Preserving SourceMap & Formal Verification)**: Bidirectional UTF-8 / UTF-16 `RedactionMap` with `O(log S)` lookup, CRLF/no-snapshot boundary enforcement, 3-state verified restore (`ExactSnapshotVerified` / `EditedBestEffort` / `Rejected`) with `vault_digest` binding & strict JSON invariant validation (`src/sourcemap`), document-level multiline JSON/YAML syntax preservation (anchors, tags, block `|2`, multiline plain/quoted/flow scalars), `moonleak locate` CLI, formal verification kernel (`src/sourcemap/core`, **12/12** goals proved by Z3 in CI), 39-config external-parser + 8-check vault-safety verification suite, dual-pane WASM Playground (`134.7 KB gzip-9`), and strict bounded `StreamRedactor`
+- [x] **M10 (Route A — Fault-Preserving Privacy Minimal Reproducer)**: Pure MoonBit `src/repro` (memoized `ddmin` + strictly orthogonal 6-relation lattice + post-synthesis minimization + required `--expect-sig` default + experimental multi-line `--auto-sig` + `--forbid-sig` + two-layer zero-residual privacy audit), `moonleak repro` CLI, 20-case external-program CI suite (**11/11** clean-room pass & independent 1-minimality verification + **9/9** exact rejections), cross-platform release workflow, and upstream PR `moonbitlang/regexp.mbt#22` *(**257/257** dual-target tests passing)*
 
 ---
 

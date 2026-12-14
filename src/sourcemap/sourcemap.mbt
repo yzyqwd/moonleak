@@ -1068,25 +1068,39 @@ pub fn RedactionMap::locate_orig_line_col(
 }
 
 ///|
+/// Verification level achieved during `RedactionMap::restore_checked`.
+#derive(Eq, Debug)
+pub(all) enum RestoreVerification {
+  /// Exact unmodified snapshot: `vault_digest`, `view_digest`, and restored `orig_digest`
+  /// all verified cryptographically. Safe for lossless output AND `--delete-vault`.
+  ExactSnapshotVerified
+  /// Vault matched `vault_digest`, but the input text was modified after redaction
+  /// (e.g. edited by an AI assistant) or uses irreversible mask segments.
+  /// Safe for best-effort output, NEVER safe for automatic `--delete-vault`.
+  EditedBestEffort
+}
+
+///|
 /// Strictly verify vault binding and restore `view_text` using both `self` and `vault`.
 /// Rejects wrong vaults via:
 /// 1. `vault_digest` SHA-256 fingerprint match (catches wrong vaults even when both vaults
 ///    happen to contain colliding placeholder names like `{{MOONLEAK_OPENAI_API_KEY_1}}`).
 /// 2. Exact `orig_digest` verification whenever `view_text` matches `self.view_digest`
 ///    and all non-quote replaced segments use reversible placeholders.
-/// Returns `Ok((restored_text, replaced_count))` or `Err(reason)`.
+/// Returns `Ok((restored_text, replaced_count, verification))` or `Err(reason)`.
 pub fn RedactionMap::restore_checked(
   self : RedactionMap,
   view_text : String,
   vault : @vault.Vault,
-) -> Result[(String, Int32), String] {
+) -> Result[(String, Int32, RestoreVerification), String] {
   if self.vault_digest.length() > 0 && vault.fingerprint() != self.vault_digest {
     return Err(
       "vault fingerprint mismatch: provided vault does not match this source map",
     )
   }
   if document_digest(view_text) != self.view_digest {
-    return Ok(vault.restore_with_stats(view_text))
+    let (restored, cnt) = vault.restore_with_stats(view_text)
+    return Ok((restored, cnt, EditedBestEffort))
   }
   let buf = StringBuilder()
   let mut cursor = 0
@@ -1120,12 +1134,15 @@ pub fn RedactionMap::restore_checked(
     buf.write_view(view_text[cursor:n])
   }
   let restored = buf.to_string()
-  if all_reversible && document_digest(restored) != self.orig_digest {
-    return Err(
-      "restored document digest does not match source map original digest (wrong or corrupted vault)",
-    )
+  if all_reversible {
+    if document_digest(restored) != self.orig_digest {
+      return Err(
+        "restored document digest does not match source map original digest (wrong or corrupted vault)",
+      )
+    }
+    return Ok((restored, replaced_count, ExactSnapshotVerified))
   }
-  Ok((restored, replaced_count))
+  Ok((restored, replaced_count, EditedBestEffort))
 }
 
 ///|

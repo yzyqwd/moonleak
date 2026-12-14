@@ -583,9 +583,27 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
 }
 
 ///|
+fn has_trailing_placeholder_index(token : String) -> Bool {
+  let n = token.length()
+  let mut p = n
+  while p > 0 {
+    let cu = token.code_unit_at(p - 1).to_int()
+    if cu >= 48 && cu <= 57 {
+      p = p - 1
+    } else {
+      break
+    }
+  }
+  // Require at least one trailing digit preceded by `_` (e.g. `MOONLEAK_KEY_1`),
+  // so ordinary identifiers like `MOONLEAK_VAULT_KEY` are never false-flagged.
+  p < n && p > 9 && token.code_unit_at(p - 1).to_int() == 95
+}
+
+///|
 /// Detect any remaining `MOONLEAK_...` placeholder-like tokens after restoration
-/// (e.g. unknown IDs, corrupted suffixes like `_l`, or stripped braces) so CLI callers
-/// can warn users via stderr without silently guessing secret mappings.
+/// (e.g. unknown IDs, corrupted suffixes like `_l`, or stripped-brace tokens like
+/// `MOONLEAK_KEY_1`) while avoiding false positives on ordinary environment variable
+/// names such as `MOONLEAK_VAULT_KEY`.
 pub fn find_unrestored_placeholders(text : String) -> Array[String] {
   let found : Array[String] = []
   let seen : Map[String, Bool] = Map([])
@@ -606,7 +624,7 @@ pub fn find_unrestored_placeholders(text : String) -> Array[String] {
         PartialPrefix | Invalid => ()
       }
     }
-    // Also detect bare `MOONLEAK_<BODY>` tokens (e.g. when an LLM stripped `{{` / `}}`)
+    // Also detect bare `MOONLEAK_<TAG>_<DIGITS>` tokens (e.g. when an LLM stripped `{{` / `}}`)
     if i + 9 < n &&
       ascii_upper_cu(text.code_unit_at(i).to_int()) == 77 &&
       (i == 0 || !is_placeholder_body_cu(text.code_unit_at(i - 1).to_int())) {
@@ -627,7 +645,7 @@ pub fn find_unrestored_placeholders(text : String) -> Array[String] {
         }
         if p > i + 9 {
           let raw = text[i:p].to_owned()
-          if !seen.contains(raw) {
+          if has_trailing_placeholder_index(raw) && !seen.contains(raw) {
             seen.set(raw, true)
             found.push(raw)
           }

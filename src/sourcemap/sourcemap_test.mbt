@@ -589,11 +589,23 @@ test "sourcemap R1/R3/R4/R5 regressions: wrong vault, multiline YAML, missing sn
     Ok(_) => fail("expected restore_checked to reject wrong vault_b")
   }
   match map_a.restore_checked(view_a, vault_a) {
-    Ok((restored, cnt)) => {
+    Ok((restored, cnt, @sourcemap.ExactSnapshotVerified)) => {
       assert_eq(restored, doc_a)
       assert_eq(cnt, 1)
     }
-    Err(msg) => fail("expected correct vault_a to pass: " + msg)
+    Ok(_) => fail("expected ExactSnapshotVerified for unmodified snapshot")
+    Err(msg) => fail("expected ExactSnapshotVerified, got error: " + msg)
+  }
+  // R1.2: AI-edited snapshot with correct vault returns EditedBestEffort (NOT ExactSnapshotVerified)
+  let edited_a = view_a + "extra: true\n"
+  match map_a.restore_checked(edited_a, vault_a) {
+    Ok((restored, cnt, @sourcemap.EditedBestEffort)) => {
+      assert_true(restored.contains(k1))
+      assert_true(restored.contains("extra: true"))
+      assert_eq(cnt, 1)
+    }
+    Ok(_) => fail("expected EditedBestEffort for modified snapshot")
+    Err(msg) => fail("expected EditedBestEffort, got error: " + msg)
   }
 
   // R3: Multiline YAML (plain scalar continuation, multiline quoted string, multiline flow, block nested indent)

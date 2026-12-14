@@ -102,9 +102,15 @@ pub fn RedactionMap::locate_view_point(Self, Int32, Int32, encoding? : Encoding,
 pub fn RedactionMap::locate_view_span(Self, Int32, Int32, encoding? : Encoding, view_text? : String?) -> MapOutcome
 pub fn RedactionMap::replaced_count(Self) -> Int32
 pub fn RedactionMap::restore(Self, String, @vault.Vault) -> String
-pub fn RedactionMap::restore_checked(Self, String, @vault.Vault) -> Result[(String, Int32), String]
+pub fn RedactionMap::restore_checked(Self, String, @vault.Vault) -> Result[(String, Int32, RestoreVerification), String]
 pub fn RedactionMap::segment_count(Self) -> Int32
 pub fn RedactionMap::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RestoreVerification {
+  ExactSnapshotVerified
+  EditedBestEffort
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SegmentKind {

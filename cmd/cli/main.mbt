@@ -24,7 +24,7 @@ fn print_usage() -> Unit {
     #|  --vault <path.json>                 Save or load reversible Vault mappings (0600)
     #|  --vault-key-env <VAR>               Env var with passphrase to encrypt/decrypt Vault
     #|                                      (default: auto-uses MOONLEAK_VAULT_KEY if set)
-    #|  --delete-vault                      Delete the Vault file after successful restore
+    #|  --delete-vault                      Delete Vault ONLY after exact --map snapshot verification
     #|  --strategy <placeholder|mask|partial>
     #|                                      Redaction strategy (default: placeholder)
     #|  --syntax <plain|json|yaml|auto>     Syntax-preserving mode for redact (default: plain)
@@ -36,7 +36,8 @@ fn print_usage() -> Unit {
     #|  --view <file> / --orig <file>       Snapshot file for digest & char-boundary check
     #|  --reverse                           Map original -> redacted view in `locate`
     #|  --cmd "<template>"                  External oracle command for `repro` (`{file}`)
-    #|  --expect-sig <regex>                Required failure stage/signature regex for `repro`
+    #|  --expect-sig <regex>                Required failure signature regex for `repro`
+    #|  --auto-sig                          Experimental: infer multi-line error signature without --expect-sig
     #|  --forbid-sig <regex>                Reject candidate if output matches this early-error regex
     #|  --sensitive-field <name>            Extra JSON/JSONL field to anonymize in `repro`
     #|  --report <path.json>                Write ReproReport JSON metadata (zero raw secrets)
@@ -840,7 +841,17 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
     Some(res) => res
     None => @env.exit(2)
   }
-  let (restored, replaced_count, map_verified) = match map_path {
+  // R1.1 safety invariant: `--delete-vault` requires a verifiable `--map <map.json>`
+  // so identical redacted outputs from two different files can never cause a wrong vault
+  // to be consumed and permanently deleted.
+  if delete_vault && map_path is None {
+    write_stderr_line(
+      "Error: `--delete-vault` requires `--map <map.json>` to cryptographically verify vault binding and original snapshot integrity before deleting the vault. Vault file was NOT deleted.",
+    )
+    @env.exit(1)
+    return
+  }
+  let (restored, replaced_count, exact_verified) = match map_path {
     Some(mp) => {
       let map_json = @fs.read_file_to_string(mp) catch {
         err => {
@@ -859,7 +870,8 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
         }
       }
       match rmap.restore_checked(redacted, vault) {
-        Ok((txt, cnt)) => (txt, cnt, true)
+        Ok((txt, cnt, @sourcemap.ExactSnapshotVerified)) => (txt, cnt, true)
+        Ok((txt, cnt, @sourcemap.EditedBestEffort)) => (txt, cnt, false)
         Err(msg) => {
           write_stderr_line(
             "Error: restore rejected (" + msg + "). Vault file was NOT deleted.",
@@ -874,85 +886,70 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
       (txt, cnt, false)
     }
   }
-  let unrestored = @vault.find_unrestored_placeholders(restored)
-  // Guard 1: If 0 placeholders matched while unrestored placeholders remain (or vault is non-empty),
-  // refuse to treat restore as successful, refuse writing output, and NEVER delete vault.
-  if replaced_count == 0 && (unrestored.length() > 0 || vault.len() > 0) {
-    if unrestored.length() > 0 {
-      write_stderr_line(
-        "Error: wrong or incompatible vault — 0 placeholders restored and " +
-        unrestored.length().to_string() +
-        " MOONLEAK placeholder(s) remained unrecognized. Vault file was NOT deleted.",
-      )
-    } else {
-      write_stderr_line(
-        "Error: vault contains " +
-        vault.len().to_string() +
-        " entr(y/ies) but 0 placeholders matched in input. Refusing to succeed or delete vault.",
-      )
-    }
-    @env.exit(1)
-    return
-  }
-  // Guard 2: Without --map, if vault recorded snapshot digests and input matches the redacted
-  // snapshot, verify the restored output matches the recorded original digest.
-  let snapshot_matches_vault = vault.source_view_digest().length() > 0 &&
-    @sourcemap.document_digest(redacted) == vault.source_view_digest()
-  if !map_verified &&
-    snapshot_matches_vault &&
-    vault.source_orig_digest().length() > 0 &&
-    @sourcemap.document_digest(restored) != vault.source_orig_digest() {
-    write_stderr_line(
-      "Error: restored document digest does not match vault's recorded original digest. Vault file was NOT deleted.",
-    )
-    @env.exit(1)
-    return
-  }
-  // Guard 3: Without --map, refuse destructive --delete-vault unless the input matches the
-  // vault's recorded redacted snapshot (prevents colliding placeholder names like `KEY_1` from
-  // silently consuming and destroying a vault belonging to another document).
-  if delete_vault &&
-    !map_verified &&
-    vault.source_view_digest().length() > 0 &&
-    !snapshot_matches_vault {
-    write_stderr_line(
-      "Error: refusing --delete-vault because input does not match the vault's recorded redacted snapshot (possible wrong vault with colliding placeholder IDs). Pass --map <map.json> to verify vault binding or omit --delete-vault. Vault file was NOT deleted.",
-    )
-    @env.exit(1)
-    return
-  }
-  // Guard 4: Partial restoration with unrecognized MOONLEAK placeholders remaining
-  if unrestored.length() > 0 {
-    let list_buf = StringBuilder()
-    for idx = 0; idx < unrestored.length(); idx = idx + 1 {
-      if idx > 0 {
-        list_buf.write_string(", ")
+  // R7: When `exact_verified` is true (`vault_digest` + `view_digest` + `orig_digest` all
+  // cryptographically verified), restored bytes match the original document 100% — never
+  // reject legitimate text containing strings like `MOONLEAK_VAULT_KEY`.
+  if !exact_verified {
+    let unrestored = @vault.find_unrestored_placeholders(restored)
+    if replaced_count == 0 && (unrestored.length() > 0 || vault.len() > 0) {
+      if unrestored.length() > 0 {
+        write_stderr_line(
+          "Error: wrong or incompatible vault — 0 placeholders restored and " +
+          unrestored.length().to_string() +
+          " MOONLEAK placeholder(s) remained unrecognized. Vault file was NOT deleted.",
+        )
+      } else {
+        write_stderr_line(
+          "Error: vault contains " +
+          vault.len().to_string() +
+          " entr(y/ies) but 0 placeholders matched in input. Refusing to succeed or delete vault.",
+        )
       }
-      list_buf.write_string(unrestored[idx])
+      @env.exit(1)
+      return
     }
-    write_stderr_line(
-      "Error: " +
-      unrestored.length().to_string() +
-      " unrecognized MOONLEAK placeholder(s) remained after restore: " +
-      list_buf.to_string() +
-      ". Vault file was NOT deleted.",
-    )
-    @env.exit(1)
-    return
+    if unrestored.length() > 0 {
+      let list_buf = StringBuilder()
+      for idx = 0; idx < unrestored.length(); idx = idx + 1 {
+        if idx > 0 {
+          list_buf.write_string(", ")
+        }
+        list_buf.write_string(unrestored[idx])
+      }
+      write_stderr_line(
+        "Error: " +
+        unrestored.length().to_string() +
+        " unrecognized MOONLEAK placeholder(s) remained after restore: " +
+        list_buf.to_string() +
+        ". Vault file was NOT deleted.",
+      )
+      @env.exit(1)
+      return
+    }
   }
   if !write_output(output_path, restored, exact=true) {
     @env.exit(2)
   }
+  // R1.2 safety invariant: automatic vault deletion is permitted ONLY when the exact
+  // unmodified snapshot passed cryptographic verification (`ExactSnapshotVerified`).
+  // AI-edited best-effort restores output cleanly while preserving the vault for any
+  // remaining/deleted fields.
   if delete_vault {
-    try {
-      @fs.remove_file(vp)
-      write_stderr_line("[moonleak] Deleted vault file `" + vp + "`.")
-    } catch {
-      err => {
-        write_stderr_line(
-          "Error deleting vault `" + vp + "`: " + io_err_msg(err),
-        )
-        @env.exit(2)
+    if !exact_verified {
+      write_stderr_line(
+        "[moonleak] Warning: input was modified after redaction (best-effort restore). Output was written, but `--delete-vault` was skipped to avoid losing remaining vault entries.",
+      )
+    } else {
+      try {
+        @fs.remove_file(vp)
+        write_stderr_line("[moonleak] Deleted vault file `" + vp + "`.")
+      } catch {
+        err => {
+          write_stderr_line(
+            "Error deleting vault `" + vp + "`: " + io_err_msg(err),
+          )
+          @env.exit(2)
+        }
       }
     }
   }
@@ -1421,6 +1418,7 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
   let mut cmd_template : String? = None
   let mut expect_sig : String? = None
   let mut forbid_sig : String? = None
+  let mut auto_sig = false
   let mut output_path : String? = None
   let mut report_path : String? = None
   let sensitive_fields : Array[String] = []
@@ -1435,6 +1433,9 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
     } else if a == "--expect-sig" {
       expect_sig = Some(require_option_value(args, i, a))
       i = i + 2
+    } else if a == "--auto-sig" {
+      auto_sig = true
+      i = i + 1
     } else if a == "--forbid-sig" {
       forbid_sig = Some(require_option_value(args, i, a))
       i = i + 2
@@ -1513,6 +1514,13 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
       ""
     }
   }
+  if expect_sig is None && !auto_sig {
+    write_stderr_line(
+      "Error: `repro` requires `--expect-sig <regex>` to reliably lock onto the target failure (or pass `--auto-sig` to opt into experimental multi-line auto signature inference).",
+    )
+    @env.exit(2)
+    return
+  }
   let sig_regex : @regexp.Regexp? = match expect_sig {
     Some(pat) => {
       let compiled = @regexp.compile(pat[:]) catch {
@@ -1552,7 +1560,7 @@ fn run_repro_cmd(args : Array[String]) -> Unit {
   let sig_mode = if sig_regex is Some(_) {
     "explicit_regex"
   } else {
-    "normalized_output"
+    "experimental_auto_sig"
   }
   let pii_scanner = @scanner.Scanner::default(include_pii=true) catch {
     err => {

@@ -375,6 +375,10 @@ test "prop_vault: find_unrestored_placeholders ignores clean restored output and
   let messy = "a={{MOONLEAK_AWS_ACCESS_KEY_ID_l}} b=MOONLEAK_FOO_2 c={{ moonleak_bar_3 }} d=moonleak_foo_2"
   let hits = @vault.find_unrestored_placeholders(messy)
   assert_true(hits.length() >= 3)
+
+  // R7: ordinary environment variable names like `MOONLEAK_VAULT_KEY` MUST NOT be flagged
+  let normal_env = "{\"owner\":\"alice@moonlab.test\",\"keyEnv\":\"MOONLEAK_VAULT_KEY\",\"mode\":\"MOONLEAK_DEBUG\"}"
+  assert_eq(@vault.find_unrestored_placeholders(normal_env).length(), 0)
 }
 
 ///|

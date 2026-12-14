@@ -23,8 +23,8 @@ Instead of trusting MoonLeak's own unit tests alone, all outputs are fed into th
 3. **Strict Boundary Rejection (14 adversarial queries)**:
    - Confirms `moonleak locate` explicitly rejects (`exit 1` with structured status JSON) points/spans inside redacted placeholders, cross-boundary spans, UTF-16 surrogate-pair splits, UTF-8 multi-byte character splits, CRLF (`\r\n`) line-ending splits (with or without snapshot), unverified interior non-ASCII offsets when `--view` snapshot is omitted, reversed spans, out-of-bounds coordinates, and stale tampered snapshots (`version_mismatch`).
 
-4. **Wrong-Vault Rejection & `--delete-vault` Protection (5 adversarial checks)**:
-   - Confirms `moonleak restore` rejects wrong vaults (different rule IDs, colliding placeholder names `..._1` both with and without `--map`, and empty vaults) with exit code 1 while preserving vault files untouched even when `--delete-vault` is passed, and only deletes the vault after verified lossless restoration.
+4. **Wrong-Vault Rejection & 3-State `--delete-vault` Protection (8 adversarial checks)**:
+   - Confirms `moonleak restore` enforces a 3-state contract (`ExactSnapshotVerified` vs `EditedBestEffort` vs `Rejected`): `--delete-vault` strictly requires a verifiable `--map` AND exact unmodified snapshot match (blocking even byte-identical redacted files with colliding placeholder IDs when `--map` is omitted, and preserving vaults on AI-edited best-effort restores where one field was deleted), while configs legitimately containing env-var names such as `MOONLEAK_VAULT_KEY` restore cleanly without false-positive rejections.
 
 ## Known Limitations & Formal Trust Boundary (TCB)
 
