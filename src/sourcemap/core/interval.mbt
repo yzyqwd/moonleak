@@ -330,3 +330,43 @@ pub fn replaced_segment_shift_delta(
 } {
   view_end - orig_end
 }
+
+///|
+/// Formally verified binary-search left-pruning soundness:
+/// whenever an ordered segment ends at or before `q_start` (`seg_end <= q_start`),
+/// `classify_span_against_seg` is guaranteed to return `CLASS_DISJOINT` (`3`), so
+/// advancing binary search `lo = mid + 1` can never skip an overlapping segment.
+pub fn binary_search_left_prune_safe(
+  q_start : Int32,
+  q_end : Int32,
+  seg_start : Int32,
+  seg_end : Int32,
+  is_replaced : Bool,
+) -> Int32 where {
+  proof_require: q_start >= 0 &&
+  q_end > q_start &&
+  seg_start >= 0 &&
+  seg_end >= seg_start &&
+  seg_end <= q_start,
+  proof_ensure: result => result == 3,
+} {
+  classify_span_against_seg(q_start, q_end, seg_start, seg_end, is_replaced)
+}
+
+///|
+/// Formally verified 0-orig-length syntax-quote insertion invariant:
+/// inserting a 1-code-unit synthetic quote (`orig: [p, p)`, `view: [vp, vp + 1)`)
+/// increments the cumulative shift by exactly `+1` without distorting subsequent
+/// unchanged segments.
+pub fn zero_orig_syntax_quote_shift(
+  orig_p : Int32,
+  view_p : Int32,
+) -> Int32 where {
+  proof_require: orig_p >= 0 &&
+  orig_p <= 1000000000 &&
+  view_p >= 0 &&
+  view_p <= 1000000000,
+  proof_ensure: result => result == view_p - orig_p + 1,
+} {
+  replaced_segment_shift_delta(orig_p, orig_p, view_p, view_p + 1)
+}

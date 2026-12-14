@@ -1,12 +1,22 @@
 ///|
+/// Structured error returned by `StreamRedactor::push_checked` / `finish_checked`
+/// when an input record or PEM block exceeds bounded memory limits.
+/// Overlong records are explicitly rejected and never emitted raw or half-scanned.
+#derive(Eq, Debug)
+pub(all) enum StreamRedactError {
+  LineTooLong(max_chars~ : Int32, observed_chars~ : Int32)
+  BlockTooLong(max_chars~ : Int32, observed_chars~ : Int32)
+}
+
+///|
 /// Input-side line-framed & PEM-block-aware streaming redactor for JSONL logs,
 /// CI log pipes, and real-time AI prompt streams.
 ///
 /// Design invariants:
-/// - **Bounded buffering**: flushes every completed line (`\n`) immediately, while
-///   holding multi-line PEM/PGP private-key blocks until `-----END ...` or
-///   `max_block_chars` so private keys split across arbitrary chunks are never
-///   partially leaked.
+/// - **Strict bounded buffering**: flushes every completed line (`\n`) immediately,
+///   holding multi-line PEM/PGP blocks until `-----END ...`. If a single line or
+///   unclosed PEM block exceeds its configured limit, the record is explicitly
+///   rejected (never silently sliced and leaked partially unscanned).
 /// - **Shared Vault consistency**: identical secrets across chunks receive the
 ///   exact same `{{MOONLEAK_...}}` placeholder and can be restored seamlessly via
 ///   `StreamRestorer` or `Vault::restore`.
@@ -19,7 +29,11 @@ pub struct StreamRedactor {
   mut pending : String
   mut in_pem_block : Bool
   mut block_buf : String
+  mut dropping_overlong_line : Bool
+  mut dropping_overlong_block : Bool
   mut redacted_count : Int32
+  mut rejected_count : Int32
+  mut peak_buffer_chars : Int32
 }
 
 ///|
@@ -35,20 +49,24 @@ pub fn Engine::stream_redactor(
     engine: self,
     vault: @vault.Vault::new(strategy~),
     file,
-    max_line_chars: if max_line_chars < 256 {
-      256
+    max_line_chars: if max_line_chars < 64 {
+      64
     } else {
       max_line_chars
     },
-    max_block_chars: if max_block_chars < 1024 {
-      1024
+    max_block_chars: if max_block_chars < 256 {
+      256
     } else {
       max_block_chars
     },
     pending: "",
     in_pem_block: false,
     block_buf: "",
+    dropping_overlong_line: false,
+    dropping_overlong_block: false,
     redacted_count: 0,
+    rejected_count: 0,
+    peak_buffer_chars: 0,
   }
 }
 
@@ -62,6 +80,25 @@ pub fn StreamRedactor::vault(self : StreamRedactor) -> @vault.Vault {
 /// Return total number of redactions applied so far across all pushed chunks.
 pub fn StreamRedactor::redacted_count(self : StreamRedactor) -> Int32 {
   self.redacted_count
+}
+
+///|
+/// Return total number of overlong lines/blocks explicitly rejected (never emitted raw).
+pub fn StreamRedactor::rejected_count(self : StreamRedactor) -> Int32 {
+  self.rejected_count
+}
+
+///|
+/// Return peak internal buffer occupancy in UTF-16 code units observed so far.
+pub fn StreamRedactor::peak_buffer_chars(self : StreamRedactor) -> Int32 {
+  self.peak_buffer_chars
+}
+
+///|
+fn StreamRedactor::track_peak(self : StreamRedactor, sz : Int32) -> Unit {
+  if sz > self.peak_buffer_chars {
+    self.peak_buffer_chars = sz
+  }
 }
 
 ///|
@@ -94,69 +131,170 @@ fn StreamRedactor::process_complete_line(
   self : StreamRedactor,
   line : String,
   out : StringBuilder,
-) -> Unit {
+) -> StreamRedactError? {
+  if self.dropping_overlong_block {
+    if line_ends_pem_block(line) {
+      self.dropping_overlong_block = false
+    }
+    return None
+  }
   if self.in_pem_block {
+    let next_len = self.block_buf.length() + line.length()
+    self.track_peak(next_len)
+    if next_len > self.max_block_chars {
+      self.block_buf = ""
+      self.in_pem_block = false
+      self.dropping_overlong_block = !line_ends_pem_block(line)
+      self.rejected_count = self.rejected_count + 1
+      return Some(
+        BlockTooLong(max_chars=self.max_block_chars, observed_chars=next_len),
+      )
+    }
     self.block_buf = self.block_buf + line
-    if line_ends_pem_block(line) ||
-      self.block_buf.length() >= self.max_block_chars {
+    if line_ends_pem_block(line) {
       out.write_string(self.redact_unit(self.block_buf))
       self.block_buf = ""
       self.in_pem_block = false
     }
-    return
+    return None
   }
   if line_starts_pem_block(line) && !line_ends_pem_block(line) {
     self.in_pem_block = true
     self.block_buf = line
-    return
+    self.track_peak(line.length())
+    return None
   }
   out.write_string(self.redact_unit(line))
+  None
 }
 
 ///|
-/// Push the next arbitrary chunk of input text (may split mid-secret, mid-line,
-/// or mid-PEM block) and immediately return all safely redacted output ready to emit.
-pub fn StreamRedactor::push(self : StreamRedactor, chunk : String) -> String {
+/// Push the next arbitrary chunk with strict bounded-memory error reporting.
+/// Overlong lines/blocks are rejected (`Err(...)`) and safely discarded without
+/// ever emitting unredacted partial secrets.
+pub fn StreamRedactor::push_checked(
+  self : StreamRedactor,
+  chunk : String,
+) -> Result[String, StreamRedactError] {
   if chunk.length() == 0 {
-    return ""
+    return Ok("")
   }
-  self.pending = self.pending + chunk
   let out = StringBuilder()
-  let mut line_start = 0
-  let total = self.pending.length()
-  for i = 0; i < total; i = i + 1 {
-    if self.pending.code_unit_at(i) == 0x0A {
-      let line = self.pending[line_start:i + 1].to_owned()
-      self.process_complete_line(line, out)
-      line_start = i + 1
+  let mut first_err : StreamRedactError? = None
+  let n = chunk.length()
+  let mut seg_start = 0
+
+  for i = 0; i < n; i = i + 1 {
+    if chunk.code_unit_at(i) == 0x0A {
+      let piece = chunk[seg_start:i + 1].to_owned()
+      seg_start = i + 1
+      if self.dropping_overlong_line {
+        self.dropping_overlong_line = false
+        continue
+      }
+      let total_len = self.pending.length() + piece.length()
+      self.track_peak(total_len)
+      if total_len > self.max_line_chars {
+        self.pending = ""
+        self.rejected_count = self.rejected_count + 1
+        if first_err is None {
+          first_err = Some(
+            LineTooLong(max_chars=self.max_line_chars, observed_chars=total_len),
+          )
+        }
+        continue
+      }
+      let full_line = if self.pending.length() > 0 {
+        let s = self.pending + piece
+        self.pending = ""
+        s
+      } else {
+        piece
+      }
+      match self.process_complete_line(full_line, out) {
+        Some(err) => if first_err is None { first_err = Some(err) }
+        None => ()
+      }
     }
   }
-  if line_start > 0 {
-    self.pending = self.pending[line_start:total].to_owned()
+
+  // Handle trailing partial line (no newline yet)
+  if seg_start < n {
+    let tail = chunk[seg_start:n].to_owned()
+    if !self.dropping_overlong_line {
+      let next_len = self.pending.length() + tail.length()
+      self.track_peak(next_len)
+      if next_len > self.max_line_chars {
+        self.pending = ""
+        self.dropping_overlong_line = true
+        self.rejected_count = self.rejected_count + 1
+        if first_err is None {
+          first_err = Some(
+            LineTooLong(max_chars=self.max_line_chars, observed_chars=next_len),
+          )
+        }
+      } else {
+        self.pending = self.pending + tail
+      }
+    }
   }
-  // Guard against unbounded single-line memory growth if input lacks newlines
-  if self.pending.length() >= self.max_line_chars {
-    let flush_txt = self.pending
-    self.pending = ""
-    self.process_complete_line(flush_txt, out)
+
+  match first_err {
+    Some(err) => Err(err)
+    None => Ok(out.to_string())
   }
-  out.to_string()
 }
 
 ///|
-/// Flush any remaining partial line or open PEM block buffer at end-of-stream.
-pub fn StreamRedactor::finish(self : StreamRedactor) -> String {
+/// Push the next arbitrary chunk and immediately return safely redacted output.
+/// Any overlong line/block is safely discarded (never emitted raw) and tracked
+/// via `rejected_count()`.
+pub fn StreamRedactor::push(self : StreamRedactor, chunk : String) -> String {
+  match self.push_checked(chunk) {
+    Ok(s) => s
+    Err(_) => ""
+  }
+}
+
+///|
+/// Flush any remaining partial line or open PEM block at end-of-stream.
+pub fn StreamRedactor::finish_checked(
+  self : StreamRedactor,
+) -> Result[String, StreamRedactError] {
   let out = StringBuilder()
-  if self.pending.length() > 0 {
+  let mut first_err : StreamRedactError? = None
+  if self.dropping_overlong_line {
+    self.dropping_overlong_line = false
+    self.pending = ""
+  } else if self.pending.length() > 0 {
     let tail = self.pending
     self.pending = ""
-    self.process_complete_line(tail, out)
+    match self.process_complete_line(tail, out) {
+      Some(err) => first_err = Some(err)
+      None => ()
+    }
   }
-  if self.in_pem_block || self.block_buf.length() > 0 {
+  if self.dropping_overlong_block {
+    self.dropping_overlong_block = false
+    self.block_buf = ""
+    self.in_pem_block = false
+  } else if self.in_pem_block || self.block_buf.length() > 0 {
     let blk = self.block_buf
     self.block_buf = ""
     self.in_pem_block = false
     out.write_string(self.redact_unit(blk))
   }
-  out.to_string()
+  match first_err {
+    Some(err) => Err(err)
+    None => Ok(out.to_string())
+  }
+}
+
+///|
+/// Convenience end-of-stream flush matching `push`.
+pub fn StreamRedactor::finish(self : StreamRedactor) -> String {
+  match self.finish_checked() {
+    Ok(s) => s
+    Err(_) => ""
+  }
 }

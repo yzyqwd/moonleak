@@ -93,3 +93,46 @@ test "stream_redactor + stream_restorer: full bidirectional streaming round-trip
   assert_eq(res_buf.to_string(), raw)
   assert_eq(restorer.restored_count(), 2)
 }
+
+///|
+test "stream_redactor: exhaustive single-split equivalence over every cut point (PDF E check)" {
+  let engine = @moonleak.Engine::default(include_pii=true)
+  let email = "lin" + "@" + "moonleak.test"
+  let doc = "{\"owner\":\"" + email + "\"}\n"
+  let (expected, _) = engine.redact(doc)
+  // Test every single 2-chunk cut point across the entire JSONL record
+  for cut = 1; cut < doc.length(); cut = cut + 1 {
+    let sr = engine.stream_redactor()
+    let p1 = sr.push(doc[0:cut].to_owned())
+    let p2 = sr.push(doc[cut:].to_owned())
+    let p3 = sr.finish()
+    assert_eq(p1 + p2 + p3, expected)
+    assert_true(sr.peak_buffer_chars() <= doc.length())
+    assert_eq(sr.rejected_count(), 0)
+  }
+}
+
+///|
+test "stream_redactor: overlong line is explicitly rejected and never leaks secret fragment" {
+  let engine = @moonleak.Engine::default()
+  let oai = "sk-" + "proj-9xK2mN4pQ8rS0tU3vW6yZ1aB2cD3eF4gH5iJ6kL7mN8oP9qR"
+  let sr = engine.stream_redactor(max_line_chars=64)
+  // Build a >64-char line with secret crossing the 64-char limit
+  let overlong = "prefix_padding_0123456789_padding_0123456789_" + oai + "\n"
+  let ok_line = "ok_after=1\n"
+  match sr.push_checked(overlong) {
+    Err(@moonleak.LineTooLong(..)) => ()
+    _ => fail("expected LineTooLong error")
+  }
+  assert_eq(sr.rejected_count(), 1)
+  // Subsequent valid line still processes normally after overlong rejection
+  match sr.push_checked(ok_line) {
+    Ok(s) => assert_eq(s, ok_line)
+    Err(_) => fail("expected subsequent valid line to succeed")
+  }
+  // Convenience push() also must never emit any secret fragment from an overlong line
+  let sr2 = engine.stream_redactor(max_line_chars=64)
+  let emitted = sr2.push(overlong) + sr2.finish()
+  assert_false(emitted.contains("sk-"))
+  assert_eq(sr2.rejected_count(), 1)
+}

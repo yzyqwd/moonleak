@@ -54,4 +54,14 @@ test "sourcemap/core: point classification, adjacency merge, and shift delta" {
   assert_eq(@core.adjacent_unchanged_consistent(60, 10, 25, 40, 40, 55, 70), 30)
   // Replacing 56-char key with 29-char placeholder shifts subsequent coords by -27
   assert_eq(@core.replaced_segment_shift_delta(20, 76, 20, 49), -27)
+  // Binary search left-prune safety & 0-orig syntax quote shift (+1)
+  assert_eq(
+    @core.binary_search_left_prune_safe(50, 60, 10, 50, false),
+    @core.CLASS_DISJOINT,
+  )
+  assert_eq(
+    @core.binary_search_left_prune_safe(50, 60, 10, 50, true),
+    @core.CLASS_DISJOINT,
+  )
+  assert_eq(@core.zero_orig_syntax_quote_shift(40, 47), 8)
 }

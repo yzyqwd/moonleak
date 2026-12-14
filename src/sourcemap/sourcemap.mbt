@@ -94,7 +94,7 @@ pub fn RedactionMap::segment_count(self : RedactionMap) -> Int32 {
 pub fn RedactionMap::replaced_count(self : RedactionMap) -> Int32 {
   let mut count = 0
   for seg in self.segments {
-    if seg.kind == Replaced {
+    if seg.kind == Replaced && seg.rule_id != "syntax-quote" {
       count = count + 1
     }
   }
@@ -186,6 +186,7 @@ pub fn redact_with_map(
   let mut view_u16 = 0
   let mut orig_u8 = 0
   let mut view_u8 = 0
+  let mut active_yaml_quote_end = -1
 
   for f in ordered {
     if f.start_offset < orig_u16 || f.start_offset >= n {
@@ -198,6 +199,50 @@ pub fn redact_with_map(
     if existing_spans.length() > 0 &&
       spans_overlap_any(f.start_offset, raw_end, existing_spans) {
       continue
+    }
+    // Close any pending compound YAML plain-scalar quote before this finding if it starts past it
+    if active_yaml_quote_end >= 0 && f.start_offset >= active_yaml_quote_end {
+      if active_yaml_quote_end > orig_u16 {
+        let gap_u16 = active_yaml_quote_end - orig_u16
+        let gap_u8 = utf8_byte_len_slice(text, orig_u16, active_yaml_quote_end)
+        out.write_view(text[orig_u16:active_yaml_quote_end])
+        segments.push({
+          kind: Unchanged,
+          orig_utf16_start: orig_u16,
+          orig_utf16_end: active_yaml_quote_end,
+          view_utf16_start: view_u16,
+          view_utf16_end: view_u16 + gap_u16,
+          orig_utf8_start: orig_u8,
+          orig_utf8_end: orig_u8 + gap_u8,
+          view_utf8_start: view_u8,
+          view_utf8_end: view_u8 + gap_u8,
+          rule_id: "",
+          placeholder: "",
+          syntax_wrapped: false,
+        })
+        orig_u16 = active_yaml_quote_end
+        view_u16 = view_u16 + gap_u16
+        orig_u8 = orig_u8 + gap_u8
+        view_u8 = view_u8 + gap_u8
+      }
+      out.write_string("\"")
+      segments.push({
+        kind: Replaced,
+        orig_utf16_start: orig_u16,
+        orig_utf16_end: orig_u16,
+        view_utf16_start: view_u16,
+        view_utf16_end: view_u16 + 1,
+        orig_utf8_start: orig_u8,
+        orig_utf8_end: orig_u8,
+        view_utf8_start: view_u8,
+        view_utf8_end: view_u8 + 1,
+        rule_id: "syntax-quote",
+        placeholder: "",
+        syntax_wrapped: true,
+      })
+      view_u16 = view_u16 + 1
+      view_u8 = view_u8 + 1
+      active_yaml_quote_end = -1
     }
     // In JSON mode, extend escaped PEM spans before allocating vault token so full key is stored
     let (pre_start, pre_end) = match resolved_syntax {
@@ -230,13 +275,21 @@ pub fn redact_with_map(
       f
     }
     let raw_rep = vault.allocate_for_finding(adjusted_finding, reserved_tokens)
-    let (edit_s, edit_e, view_rep, syntax_wrapped) = match resolved_syntax {
-      Plain | Auto => (pre_start, pre_end, raw_rep, false)
-      Json =>
-        adapt_edit_for_json(
+    let inside_active_yaml = active_yaml_quote_end >= 0 &&
+      pre_end <= active_yaml_quote_end
+    let (edit_s, edit_e, view_rep, syntax_wrapped, compound_quote_end) = match
+      resolved_syntax {
+      Plain | Auto => (pre_start, pre_end, raw_rep, false, -1)
+      Json => {
+        let (s, e, r, w) = adapt_edit_for_json(
           text, json_strings, adjusted_finding, pre_start, pre_end, raw_rep,
         )
-      Yaml => adapt_edit_for_yaml(text, pre_start, pre_end, raw_rep)
+        (s, e, r, w, -1)
+      }
+      Yaml =>
+        adapt_edit_for_yaml(
+          text, pre_start, pre_end, raw_rep, inside_active_yaml,
+        )
     }
     if edit_s < orig_u16 || edit_e <= edit_s || edit_e > n {
       continue
@@ -265,6 +318,27 @@ pub fn redact_with_map(
       orig_u8 = orig_u8 + gap_u8
       view_u8 = view_u8 + gap_u8
     }
+    // If opening a compound YAML plain-scalar double-quote wrapper, emit 0-orig-len leading `"`
+    if compound_quote_end > edit_e {
+      out.write_string("\"")
+      segments.push({
+        kind: Replaced,
+        orig_utf16_start: orig_u16,
+        orig_utf16_end: orig_u16,
+        view_utf16_start: view_u16,
+        view_utf16_end: view_u16 + 1,
+        orig_utf8_start: orig_u8,
+        orig_utf8_end: orig_u8,
+        view_utf8_start: view_u8,
+        view_utf8_end: view_u8 + 1,
+        rule_id: "syntax-quote",
+        placeholder: "",
+        syntax_wrapped: true,
+      })
+      view_u16 = view_u16 + 1
+      view_u8 = view_u8 + 1
+      active_yaml_quote_end = compound_quote_end
+    }
     // Emit Replaced segment
     let rep_orig_u16 = edit_e - edit_s
     let rep_orig_u8 = utf8_byte_len_slice(text, edit_s, edit_e)
@@ -289,6 +363,55 @@ pub fn redact_with_map(
     view_u16 = view_u16 + rep_view_u16
     orig_u8 = orig_u8 + rep_orig_u8
     view_u8 = view_u8 + rep_view_u8
+  }
+
+  // Close any open compound YAML plain-scalar quote before emitting trailing unchanged text
+  if active_yaml_quote_end >= 0 {
+    let close_at = if active_yaml_quote_end > n {
+      n
+    } else {
+      active_yaml_quote_end
+    }
+    if close_at > orig_u16 {
+      let gap_u16 = close_at - orig_u16
+      let gap_u8 = utf8_byte_len_slice(text, orig_u16, close_at)
+      out.write_view(text[orig_u16:close_at])
+      segments.push({
+        kind: Unchanged,
+        orig_utf16_start: orig_u16,
+        orig_utf16_end: close_at,
+        view_utf16_start: view_u16,
+        view_utf16_end: view_u16 + gap_u16,
+        orig_utf8_start: orig_u8,
+        orig_utf8_end: orig_u8 + gap_u8,
+        view_utf8_start: view_u8,
+        view_utf8_end: view_u8 + gap_u8,
+        rule_id: "",
+        placeholder: "",
+        syntax_wrapped: false,
+      })
+      orig_u16 = close_at
+      view_u16 = view_u16 + gap_u16
+      orig_u8 = orig_u8 + gap_u8
+      view_u8 = view_u8 + gap_u8
+    }
+    out.write_string("\"")
+    segments.push({
+      kind: Replaced,
+      orig_utf16_start: orig_u16,
+      orig_utf16_end: orig_u16,
+      view_utf16_start: view_u16,
+      view_utf16_end: view_u16 + 1,
+      orig_utf8_start: orig_u8,
+      orig_utf8_end: orig_u8,
+      view_utf8_start: view_u8,
+      view_utf8_end: view_u8 + 1,
+      rule_id: "syntax-quote",
+      placeholder: "",
+      syntax_wrapped: true,
+    })
+    view_u16 = view_u16 + 1
+    view_u8 = view_u8 + 1
   }
 
   // Emit trailing Unchanged segment
@@ -340,6 +463,33 @@ fn seg_view_bounds(seg : MapSegment, encoding : Encoding) -> (Int32, Int32) {
     Utf16 => (seg.view_utf16_start, seg.view_utf16_end)
     Utf8 => (seg.view_utf8_start, seg.view_utf8_end)
   }
+}
+
+///|
+/// O(log S) lower-bound search for the first segment whose end >= `pos`
+/// (in view coordinates when `use_view` is true, else original coordinates).
+fn lower_bound_seg_index(
+  segments : Array[MapSegment],
+  pos : Int32,
+  encoding : Encoding,
+  use_view : Bool,
+) -> Int32 {
+  let mut lo = 0
+  let mut hi = segments.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let (_, seg_end) = if use_view {
+      seg_view_bounds(segments[mid], encoding)
+    } else {
+      seg_orig_bounds(segments[mid], encoding)
+    }
+    if seg_end < pos {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
 }
 
 ///|
@@ -416,46 +566,65 @@ pub fn RedactionMap::locate_view_span(
   if self.segments.length() == 0 {
     return Exact(self.orig_lines.make_span(0, 0, encoding))
   }
-  // Point query (`start_off == end_off`)
+  // Point query (`start_off == end_off`) via O(log S) binary search
   if start_off == end_off {
-    // Prefer an Unchanged segment containing `start_off` (inclusive of boundary endpoints)
-    for idx = 0; idx < self.segments.length(); idx = idx + 1 {
+    let first_idx = lower_bound_seg_index(
+      self.segments,
+      start_off,
+      encoding,
+      true,
+    )
+    let mut fallback_rep_idx = -1
+    for idx = first_idx; idx < self.segments.length(); idx = idx + 1 {
       let seg = self.segments[idx]
       let (vs, ve) = seg_view_bounds(seg, encoding)
-      if seg.kind == Unchanged && start_off >= vs && start_off <= ve {
-        let (os, oe) = seg_orig_bounds(seg, encoding)
-        let mapped = @core.map_view_point_in_unchanged(
-          start_off, os, oe, vs, ve,
-        )
-        return Exact(self.orig_lines.make_span(mapped, mapped, encoding))
+      if vs > start_off {
+        break
+      }
+      if start_off >= vs && start_off <= ve {
+        if seg.kind == Unchanged {
+          let (os, oe) = seg_orig_bounds(seg, encoding)
+          let mapped = @core.map_view_point_in_unchanged(
+            start_off, os, oe, vs, ve,
+          )
+          return Exact(self.orig_lines.make_span(mapped, mapped, encoding))
+        } else if fallback_rep_idx < 0 {
+          fallback_rep_idx = idx
+        }
       }
     }
-    // Otherwise it lies strictly inside a Replaced segment
-    for idx = 0; idx < self.segments.length(); idx = idx + 1 {
-      let seg = self.segments[idx]
+    if fallback_rep_idx >= 0 {
+      let seg = self.segments[fallback_rep_idx]
       let (vs, ve) = seg_view_bounds(seg, encoding)
-      if seg.kind == Replaced && start_off >= vs && start_off <= ve {
-        let (os, oe) = seg_orig_bounds(seg, encoding)
-        return InsideRedacted(
-          segment_index=idx,
-          rule_id=seg.rule_id,
-          placeholder=seg.placeholder,
-          orig_span=self.orig_lines.make_span(os, oe, encoding),
-          view_span=self.view_lines.make_span(vs, ve, encoding),
-        )
-      }
+      let (os, oe) = seg_orig_bounds(seg, encoding)
+      return InsideRedacted(
+        segment_index=fallback_rep_idx,
+        rule_id=seg.rule_id,
+        placeholder=seg.placeholder,
+        orig_span=self.orig_lines.make_span(os, oe, encoding),
+        view_span=self.view_lines.make_span(vs, ve, encoding),
+      )
     }
     return OutOfBounds("point not covered by any segment")
   }
-  // Non-empty span query `[start_off, end_off)` — use verified kernel classification
+  // Non-empty span query `[start_off, end_off)` — O(log S) start lookup + verified kernel classification
   let overlapping_replaced : Array[Int32] = []
   let mut bound_orig_s = -1
   let mut bound_orig_e = -1
   let mut bound_view_s = -1
   let mut bound_view_e = -1
-  for idx = 0; idx < self.segments.length(); idx = idx + 1 {
+  let first_idx = lower_bound_seg_index(
+    self.segments,
+    start_off,
+    encoding,
+    true,
+  )
+  for idx = first_idx; idx < self.segments.length(); idx = idx + 1 {
     let seg = self.segments[idx]
     let (vs, ve) = seg_view_bounds(seg, encoding)
+    if vs >= end_off {
+      break
+    }
     let (os, oe) = seg_orig_bounds(seg, encoding)
     let is_rep = seg.kind == Replaced
     let cls = @core.classify_span_against_seg(
@@ -613,39 +782,60 @@ pub fn RedactionMap::locate_orig_span(
     return Exact(self.view_lines.make_span(0, 0, encoding))
   }
   if start_off == end_off {
-    for idx = 0; idx < self.segments.length(); idx = idx + 1 {
+    let first_idx = lower_bound_seg_index(
+      self.segments,
+      start_off,
+      encoding,
+      false,
+    )
+    let mut fallback_rep_idx = -1
+    for idx = first_idx; idx < self.segments.length(); idx = idx + 1 {
       let seg = self.segments[idx]
       let (os, oe) = seg_orig_bounds(seg, encoding)
-      if seg.kind == Unchanged && start_off >= os && start_off <= oe {
-        let (vs, ve) = seg_view_bounds(seg, encoding)
-        let mapped = @core.map_orig_point_in_unchanged(
-          start_off, os, oe, vs, ve,
-        )
-        return Exact(self.view_lines.make_span(mapped, mapped, encoding))
+      if os > start_off {
+        break
+      }
+      if start_off >= os && start_off <= oe {
+        if seg.kind == Unchanged {
+          let (vs, ve) = seg_view_bounds(seg, encoding)
+          let mapped = @core.map_orig_point_in_unchanged(
+            start_off, os, oe, vs, ve,
+          )
+          return Exact(self.view_lines.make_span(mapped, mapped, encoding))
+        } else if fallback_rep_idx < 0 {
+          fallback_rep_idx = idx
+        }
       }
     }
-    for idx = 0; idx < self.segments.length(); idx = idx + 1 {
-      let seg = self.segments[idx]
+    if fallback_rep_idx >= 0 {
+      let seg = self.segments[fallback_rep_idx]
       let (os, oe) = seg_orig_bounds(seg, encoding)
-      if seg.kind == Replaced && start_off >= os && start_off <= oe {
-        let (vs, ve) = seg_view_bounds(seg, encoding)
-        return InsideRedacted(
-          segment_index=idx,
-          rule_id=seg.rule_id,
-          placeholder=seg.placeholder,
-          orig_span=self.orig_lines.make_span(os, oe, encoding),
-          view_span=self.view_lines.make_span(vs, ve, encoding),
-        )
-      }
+      let (vs, ve) = seg_view_bounds(seg, encoding)
+      return InsideRedacted(
+        segment_index=fallback_rep_idx,
+        rule_id=seg.rule_id,
+        placeholder=seg.placeholder,
+        orig_span=self.orig_lines.make_span(os, oe, encoding),
+        view_span=self.view_lines.make_span(vs, ve, encoding),
+      )
     }
     return OutOfBounds("point not covered by any segment")
   }
   let overlapping_replaced : Array[Int32] = []
   let mut bound_view_s = -1
   let mut bound_view_e = -1
-  for idx = 0; idx < self.segments.length(); idx = idx + 1 {
+  let first_idx = lower_bound_seg_index(
+    self.segments,
+    start_off,
+    encoding,
+    false,
+  )
+  for idx = first_idx; idx < self.segments.length(); idx = idx + 1 {
     let seg = self.segments[idx]
     let (os, oe) = seg_orig_bounds(seg, encoding)
+    if os >= end_off {
+      break
+    }
     let (vs, ve) = seg_view_bounds(seg, encoding)
     let is_rep = seg.kind == Replaced
     let cls = @core.classify_span_against_seg(

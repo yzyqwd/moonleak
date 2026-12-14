@@ -2,6 +2,7 @@
 package "yzyqwd/moonleak"
 
 import {
+  "moonbitlang/core/debug",
   "yzyqwd/moonleak/src/reporter",
   "yzyqwd/moonleak/src/rules",
   "yzyqwd/moonleak/src/scanner",
@@ -32,6 +33,12 @@ pub fn Engine::scan(Self, String, file? : String) -> Array[@scanner.Finding]
 pub fn Engine::scan_diff(Self, String) -> Array[@scanner.Finding]
 pub fn Engine::stream_redactor(Self, file? : String, strategy? : @vault.RedactStrategy, max_line_chars? : Int32, max_block_chars? : Int32) -> StreamRedactor
 
+#derive(Eq, @debug.Debug)
+pub(all) enum StreamRedactError {
+  LineTooLong(max_chars~ : Int32, observed_chars~ : Int32)
+  BlockTooLong(max_chars~ : Int32, observed_chars~ : Int32)
+}
+
 pub struct StreamRedactor {
   engine : Engine
   vault : @vault.Vault
@@ -41,11 +48,19 @@ pub struct StreamRedactor {
   mut pending : String
   mut in_pem_block : Bool
   mut block_buf : String
+  mut dropping_overlong_line : Bool
+  mut dropping_overlong_block : Bool
   mut redacted_count : Int32
+  mut rejected_count : Int32
+  mut peak_buffer_chars : Int32
 }
 pub fn StreamRedactor::finish(Self) -> String
+pub fn StreamRedactor::finish_checked(Self) -> Result[String, StreamRedactError]
+pub fn StreamRedactor::peak_buffer_chars(Self) -> Int32
 pub fn StreamRedactor::push(Self, String) -> String
+pub fn StreamRedactor::push_checked(Self, String) -> Result[String, StreamRedactError]
 pub fn StreamRedactor::redacted_count(Self) -> Int32
+pub fn StreamRedactor::rejected_count(Self) -> Int32
 pub fn StreamRedactor::vault(Self) -> @vault.Vault
 
 // Type aliases

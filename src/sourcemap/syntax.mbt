@@ -381,7 +381,80 @@ fn line_indent(text : String, line_start : Int32, line_end : Int32) -> Int32 {
 }
 
 ///|
-/// Check whether `line_start` sits inside a YAML block scalar (`|`, `|-`, `|+`, `>`, `>-`, `>+`).
+/// Strip a trailing YAML inline comment (` #...` outside quotes) and trailing spaces.
+fn strip_yaml_inline_comment(line : String) -> String {
+  let n = line.length()
+  let mut quote = 0
+  let mut cut = n
+  let mut i = 0
+  while i < n {
+    let cu = line.code_unit_at(i).to_int()
+    if quote == 34 {
+      if cu == 92 {
+        i = i + 2
+        continue
+      }
+      if cu == 34 {
+        quote = 0
+      }
+    } else if quote == 39 {
+      if cu == 39 {
+        if i + 1 < n && line.code_unit_at(i + 1).to_int() == 39 {
+          i = i + 2
+          continue
+        }
+        quote = 0
+      }
+    } else if cu == 34 || cu == 39 {
+      quote = cu
+    } else if cu == 35 {
+      if i == 0 ||
+        line.code_unit_at(i - 1).to_int() == 32 ||
+        line.code_unit_at(i - 1).to_int() == 9 {
+        cut = i
+        break
+      }
+    }
+    i = i + 1
+  }
+  while cut > 0 &&
+        (
+          line.code_unit_at(cut - 1).to_int() == 32 ||
+          line.code_unit_at(cut - 1).to_int() == 9
+        ) {
+    cut = cut - 1
+  }
+  line[0:cut].to_owned()
+}
+
+///|
+/// Match YAML 1.2 block scalar header token (`|`, `>`, `|-`, `|+`, `|2`, `|-2`, `|2-`, etc.).
+fn is_yaml_block_scalar_token(tok : String) -> Bool {
+  let m = tok.length()
+  if m == 0 || m > 3 {
+    return false
+  }
+  let c0 = tok.code_unit_at(0).to_int()
+  if c0 != 124 && c0 != 62 {
+    return false
+  }
+  let mut saw_chomp = false
+  let mut saw_indent = false
+  for k = 1; k < m; k = k + 1 {
+    let c = tok.code_unit_at(k).to_int()
+    if (c == 45 || c == 43) && !saw_chomp {
+      saw_chomp = true
+    } else if c >= 49 && c <= 57 && !saw_indent {
+      saw_indent = true
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Check whether `line_start` sits inside a YAML block scalar (`|`, `|-`, `|+`, `|2`, `>`, `>-`, `>+`, etc.).
 fn is_inside_yaml_block_scalar(text : String, line_start : Int32) -> Bool {
   let cur_end = find_line_end(text, line_start)
   let cur_indent = line_indent(text, line_start, cur_end)
@@ -406,24 +479,22 @@ fn is_inside_yaml_block_scalar(text : String, line_start : Int32) -> Bool {
     if non_ws_end > prev_start + ind &&
       text.code_unit_at(prev_start + ind).to_int() != 35 {
       if ind < cur_indent {
-        // Inspect the trimmed tail (ignoring inline `# comment`) for block scalar indicator `|` or `>`
-        let line_str = text[prev_start:non_ws_end].to_owned()
-        let trimmed = line_str.trim().to_owned()
-        let last_ch = if trimmed.length() > 0 {
-          trimmed.code_unit_at(trimmed.length() - 1).to_int()
-        } else {
-          0
+        // Strip inline `# comment`, then inspect trailing whitespace-delimited token
+        let cleaned = strip_yaml_inline_comment(
+          text[prev_start:non_ws_end].to_owned(),
+        )
+        let clen = cleaned.length()
+        if clen == 0 {
+          return false
         }
-        if last_ch == 124 || last_ch == 62 {
-          return true
+        let mut tok_start = clen
+        while tok_start > 0 &&
+              cleaned.code_unit_at(tok_start - 1).to_int() != 32 &&
+              cleaned.code_unit_at(tok_start - 1).to_int() != 9 &&
+              cleaned.code_unit_at(tok_start - 1).to_int() != 58 {
+          tok_start = tok_start - 1
         }
-        if (last_ch == 45 || last_ch == 43) && trimmed.length() >= 2 {
-          let prev_ch = trimmed.code_unit_at(trimmed.length() - 2).to_int()
-          if prev_ch == 124 || prev_ch == 62 {
-            return true
-          }
-        }
-        return false
+        return is_yaml_block_scalar_token(cleaned[tok_start:clen].to_owned())
       }
     }
     if prev_start == 0 {
@@ -436,6 +507,7 @@ fn is_inside_yaml_block_scalar(text : String, line_start : Int32) -> Bool {
 
 ///|
 /// Inspect quote state and flow depth on the line prefix `text[line_start:offset]`.
+/// Skips YAML 1.2 node properties (`&anchor`, `!tag`, `!!str`) when checking `at_scalar_start`.
 /// Returns `(quote_char: 0 | 34 | 39, in_flow: Bool, at_scalar_start: Bool)`.
 fn inspect_yaml_prefix_context(
   text : String,
@@ -474,22 +546,82 @@ fn inspect_yaml_prefix_context(
     }
     i = i + 1
   }
-  // Check whether `offset` begins an unquoted scalar right after `:`, `-`, `,`, `{`, `[` or line indent
+  // Check whether `offset` begins an unquoted scalar right after `:`, `-`, `,`, `{`, `[`
+  // or after YAML node properties (`&anchor`, `!tag`, `!!str`).
   let mut p = offset
-  while p > line_start &&
-        (
-          text.code_unit_at(p - 1).to_int() == 32 ||
-          text.code_unit_at(p - 1).to_int() == 9
-        ) {
-    p = p - 1
-  }
-  let at_scalar_start = if p == line_start {
-    true
-  } else {
+  while true {
+    while p > line_start &&
+          (
+            text.code_unit_at(p - 1).to_int() == 32 ||
+            text.code_unit_at(p - 1).to_int() == 9
+          ) {
+      p = p - 1
+    }
+    if p == line_start {
+      return (quote, flow_depth > 0, true)
+    }
     let prev = text.code_unit_at(p - 1).to_int()
-    prev == 58 || prev == 45 || prev == 44 || prev == 123 || prev == 91
+    if prev == 58 || prev == 45 || prev == 44 || prev == 123 || prev == 91 {
+      return (quote, flow_depth > 0, true)
+    }
+    // Check if the preceding token is a YAML `&anchor` or `!tag` property
+    let mut tok_s = p
+    while tok_s > line_start {
+      let c = text.code_unit_at(tok_s - 1).to_int()
+      if c == 32 || c == 9 || c == 58 || c == 44 || c == 123 || c == 91 {
+        break
+      }
+      tok_s = tok_s - 1
+    }
+    if tok_s < p {
+      let first_c = text.code_unit_at(tok_s).to_int()
+      if first_c == 38 || first_c == 33 {
+        // '&' anchor or '!' tag — skip it and keep checking left
+        p = tok_s
+        continue
+      }
+    }
+    return (quote, flow_depth > 0, false)
   }
-  (quote, flow_depth > 0, at_scalar_start)
+  (quote, flow_depth > 0, false)
+}
+
+///|
+/// Find the end offset (excluding trailing spaces and inline `# comment` / flow delimiters)
+/// of an unquoted YAML plain scalar extending from `end` up to `line_end`.
+fn find_yaml_plain_scalar_end(
+  text : String,
+  end : Int32,
+  line_end : Int32,
+  in_flow : Bool,
+) -> Int32 {
+  let mut cut = line_end
+  let mut i = end
+  while i < line_end {
+    let cu = text.code_unit_at(i).to_int()
+    if in_flow && (cu == 44 || cu == 125 || cu == 93) {
+      cut = i
+      break
+    }
+    if cu == 35 &&
+      i > 0 &&
+      (
+        text.code_unit_at(i - 1).to_int() == 32 ||
+        text.code_unit_at(i - 1).to_int() == 9
+      ) {
+      cut = i
+      break
+    }
+    i = i + 1
+  }
+  while cut > end &&
+        (
+          text.code_unit_at(cut - 1).to_int() == 32 ||
+          text.code_unit_at(cut - 1).to_int() == 9
+        ) {
+    cut = cut - 1
+  }
+  cut
 }
 
 ///|
@@ -507,60 +639,62 @@ fn escape_single_quoted_yaml(s : String) -> String {
 
 ///|
 /// Adjust a finding's span and replacement string for YAML syntax preservation.
-/// Returns `(adj_start, adj_end, adj_replacement, syntax_wrapped)`.
+/// Returns `(adj_start, adj_end, adj_replacement, syntax_wrapped, compound_quote_end)`.
+/// When `compound_quote_end > adj_end`, the unquoted scalar starts with this finding
+/// but continues with trailing text/secrets up to `compound_quote_end`; the caller
+/// wraps the full plain scalar with 0-orig-length leading/trailing syntax quotes.
 fn adapt_edit_for_yaml(
   text : String,
   start : Int32,
   end : Int32,
   raw_replacement : String,
-) -> (Int32, Int32, String, Bool) {
+  inside_active_yaml_quote : Bool,
+) -> (Int32, Int32, String, Bool, Int32) {
+  if inside_active_yaml_quote {
+    return (start, end, escape_double_quoted(raw_replacement), false, -1)
+  }
   let line_start = find_line_start(text, start)
   if is_inside_yaml_block_scalar(text, line_start) {
     // Inside `key: |` or `key: >` block scalar: placeholders are valid verbatim without quotes
-    return (start, end, raw_replacement, false)
+    return (start, end, raw_replacement, false, -1)
   }
   let (quote, in_flow, at_scalar_start) = inspect_yaml_prefix_context(
     text, line_start, start,
   )
   if quote == 34 {
-    return (start, end, escape_double_quoted(raw_replacement), false)
+    return (start, end, escape_double_quoted(raw_replacement), false, -1)
   }
   if quote == 39 {
-    return (start, end, escape_single_quoted_yaml(raw_replacement), false)
+    return (start, end, escape_single_quoted_yaml(raw_replacement), false, -1)
   }
   // Unquoted YAML scalar
   let line_end = find_line_end(text, end)
-  // Check whether trailing characters on the same line belong to the same unquoted scalar
-  let mut trailing_scalar = false
-  if end < line_end {
-    let next_cu = text.code_unit_at(end).to_int()
-    if in_flow {
-      trailing_scalar = next_cu != 44 &&
-        next_cu != 125 &&
-        next_cu != 93 &&
-        next_cu != 32 &&
-        next_cu != 9
-    } else {
-      trailing_scalar = next_cu != 32 && next_cu != 9 && next_cu != 35
+  let scalar_end = find_yaml_plain_scalar_end(text, end, line_end, in_flow)
+  let has_trailing_scalar = scalar_end > end
+  let needs_quotes = yaml_replacement_needs_quotes(raw_replacement) || in_flow
+  if at_scalar_start && needs_quotes {
+    if !has_trailing_scalar {
+      return (
+        start,
+        end,
+        "\"" + escape_double_quoted(raw_replacement) + "\"",
+        true,
+        -1,
+      )
+    }
+    // Compound plain scalar (e.g. `note: sk-... prod` or `pair: sk-... AKIA...`):
+    // emit 0-orig-length open quote before `start` and close quote at `scalar_end`,
+    // keeping trailing non-secret text verbatim as an `Unchanged` segment.
+    let suffix = text[end:scalar_end].to_owned()
+    if !suffix.contains("\"") && !suffix.contains("\\") {
+      return (
+        start,
+        end,
+        escape_double_quoted(raw_replacement),
+        false,
+        scalar_end,
+      )
     }
   }
-  if at_scalar_start &&
-    !trailing_scalar &&
-    yaml_replacement_needs_quotes(raw_replacement) {
-    return (
-      start,
-      end,
-      "\"" + escape_double_quoted(raw_replacement) + "\"",
-      true,
-    )
-  }
-  if in_flow && at_scalar_start && !trailing_scalar {
-    return (
-      start,
-      end,
-      "\"" + escape_double_quoted(raw_replacement) + "\"",
-      true,
-    )
-  }
-  (start, end, raw_replacement, false)
+  (start, end, raw_replacement, false, -1)
 }

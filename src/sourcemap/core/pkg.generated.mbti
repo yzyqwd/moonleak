@@ -12,6 +12,8 @@ pub const CLASS_SPANS_BOUNDARY : Int32 = 2
 
 pub fn adjacent_unchanged_consistent(Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
 
+pub fn binary_search_left_prune_safe(Int32, Int32, Int32, Int32, Bool) -> Int32
+
 pub fn classify_point_against_seg(Int32, Int32, Int32, Bool) -> Int32
 
 pub fn classify_span_against_seg(Int32, Int32, Int32, Int32, Bool) -> Int32
@@ -29,6 +31,8 @@ pub fn replaced_segment_shift_delta(Int32, Int32, Int32, Int32) -> Int32
 pub fn roundtrip_orig_point(Int32, Int32, Int32, Int32, Int32) -> Int32
 
 pub fn roundtrip_view_point(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn zero_orig_syntax_quote_shift(Int32, Int32) -> Int32
 
 // Errors
 

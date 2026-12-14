@@ -339,6 +339,61 @@ def build_syntax_cases() -> list[SyntaxCase]:
             str_paths=[("owner_email",), ("api_key",)],
             include_pii=True,
         ),
+        # --- Red-team holdout YAML cases (anchors, tags, flow lists, block |2, compound plain scalars) ---
+        SyntaxCase(
+            name="yaml_flow_list_secrets",
+            kind="yaml",
+            filename="flow_list.yaml",
+            content=f"keys: [{oai}, {aws}]\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("keys", 0), ("keys", 1)],
+        ),
+        SyntaxCase(
+            name="yaml_anchor_and_alias",
+            kind="yaml",
+            filename="anchor.yaml",
+            content=f"base: &k {oai}\nref: *k\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("base",), ("ref",)],
+        ),
+        SyntaxCase(
+            name="yaml_explicit_tag_str",
+            kind="yaml",
+            filename="tag.yaml",
+            content=f"api_key: !!str {oai}\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("api_key",)],
+        ),
+        SyntaxCase(
+            name="yaml_block_indent_indicator_and_comment",
+            kind="yaml",
+            filename="block2.yaml",
+            content=f"cert: |2 # tls signing key\n{pem_indented_2}\nport: 443\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("cert",)],
+        ),
+        SyntaxCase(
+            name="yaml_compound_unquoted_trailing_text",
+            kind="yaml",
+            filename="compound.yaml",
+            content=f"note: {oai} prod_env\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("note",)],
+        ),
+        SyntaxCase(
+            name="yaml_compound_two_secrets_same_scalar",
+            kind="yaml",
+            filename="compound2.yaml",
+            content=f"pair: {oai} {aws}\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("pair",)],
+        ),
         # --- JSON cases (10) ---
         SyntaxCase(
             name="json_cjk_emoji_placeholder",
@@ -432,6 +487,24 @@ def build_syntax_cases() -> list[SyntaxCase]:
             syntax_arg="json",
             str_paths=[("owner",), ("api_key",)],
             include_pii=True,
+        ),
+        SyntaxCase(
+            name="json_escaped_backslash_and_unicode_adj",
+            kind="json",
+            filename="esc.json",
+            content=f'{{"path": "C:\\\\keys\\\\{oai}", "u": "\\u0041{aws}\\u0042"}}\n',
+            strategy="placeholder",
+            syntax_arg="json",
+            str_paths=[("path",), ("u",)],
+        ),
+        SyntaxCase(
+            name="json_pem_with_prefix_and_suffix",
+            kind="json",
+            filename="pem_wrap.json",
+            content=f'{{"blob": "prefix\\n{pem_esc}\\nsuffix"}}\n',
+            strategy="placeholder",
+            syntax_arg="json",
+            str_paths=[("blob",)],
         ),
     ]
 
@@ -597,6 +670,24 @@ def build_diag_cases() -> list[DiagCase]:
             syntax_arg="yaml",
             strategy="mask",
             target_token="BAD_MODE",
+        ),
+        DiagCase(
+            name="yaml_ast_compound_plain_scalar_trailing_token",
+            kind="yaml_ast",
+            filename="compound_diag.yaml",
+            content=f"note: {oai} BAD_ENV_TAG\n",
+            syntax_arg="yaml",
+            strategy="placeholder",
+            target_token="BAD_ENV_TAG",
+        ),
+        DiagCase(
+            name="yaml_ast_anchor_then_error",
+            kind="yaml_ast",
+            filename="anchor_diag.yaml",
+            content=f"base: &k {oai}\nref: *k\ntimeout: BAD_ANCHOR_TIMEOUT\n",
+            syntax_arg="yaml",
+            strategy="placeholder",
+            target_token="BAD_ANCHOR_TIMEOUT",
         ),
     ]
 
@@ -1182,7 +1273,7 @@ def main() -> int:
     print(f"   - Plain redaction valid & type-safe : {s_plain}/{s_total} ({s_plain / s_total * 100:.1f}%)")
     print(f"   - MoonLeak --syntax valid & type-safe: {s_syn}/{s_total} ({s_syn / s_total * 100:.1f}%)")
     print(f"   - Lossless `restore --map` fidelity : {r_ok}/{r_total} ({r_ok / r_total * 100:.1f}%)")
-    print(f"2. Diagnostic Coordinate Traceability ({d_total} UTF-16 & UTF-8 queries across 16 docs):")
+    print(f"2. Diagnostic Coordinate Traceability ({d_total} UTF-16 & UTF-8 queries across {d_total // 2} docs):")
     print(f"   - Naive coordinate reuse exact      : {d_naive}/{d_total} ({d_naive / d_total * 100:.1f}%)")
     print(f"   - MoonLeak `locate` exact + roundtrip: {d_mapped}/{d_total} ({d_mapped / d_total * 100:.1f}%)")
     print(f"   - Silent misalignments              : {d_silent}")
