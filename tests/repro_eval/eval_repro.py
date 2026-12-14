@@ -258,7 +258,7 @@ def run_oracle_direct(argv: list[str], sig_re: str) -> bool:
 
 
 def main() -> int:
-    cli = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI
+    cli = (Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI).resolve()
     if not cli.exists():
         print(f"ERROR: CLI binary not found at {cli}", file=sys.stderr)
         print("Build it first with: moon build --target native --release cmd/cli", file=sys.stderr)
