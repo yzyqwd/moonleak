@@ -162,12 +162,10 @@ pub fn LineTable::build(text : String) -> LineTable {
     i = i + 1
     u8 = u8 + utf8_len_of_char(cu)
   }
-  let has_trailing_cr = n > line_start_u16 &&
-    text.code_unit_at(n - 1).to_int() == 13
-  let last_end_u16 = if has_trailing_cr { n - 1 } else { n }
-  let last_end_u8 = if has_trailing_cr { u8 - 1 } else { u8 }
-  lens_u16.push(last_end_u16 - line_start_u16)
-  lens_u8.push(last_end_u8 - line_start_u8)
+  // Only strip `\r` when paired with `\n` (true CRLF); keep lone trailing `\r` at EOF
+  // so EOF offset always round-trips through `(line, col)` without exceeding `line_len`.
+  lens_u16.push(n - line_start_u16)
+  lens_u8.push(u8 - line_start_u8)
   {
     utf16_len: n,
     utf8_len: u8,
@@ -281,9 +279,69 @@ pub fn LineTable::make_span(
 }
 
 ///|
+/// Return `true` iff `offset` lands strictly between `\r` and `\n` of a CRLF line ending.
+/// Works purely from the serialized `LineTable` without requiring snapshot text.
+pub fn LineTable::is_inside_crlf(
+  self : LineTable,
+  offset : Int32,
+  encoding : Encoding,
+) -> Bool {
+  let total = self.total_len(encoding)
+  if offset < 0 || offset > total {
+    return false
+  }
+  let (starts, lens) = match encoding {
+    Utf16 => (self.line_starts_utf16, self.line_lens_utf16)
+    Utf8 => (self.line_starts_utf8, self.line_lens_utf8)
+  }
+  let mut lo = 0
+  let mut hi = starts.length() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if starts[mid] <= offset {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  offset - starts[lo] > lens[lo]
+}
+
+///|
+/// Check whether `offset` lies on a line containing non-ASCII characters (where UTF-8 byte
+/// length strictly exceeds UTF-16 code-unit length) AND is strictly interior to that line
+/// (not at line start or logical line end).
+pub fn LineTable::is_interior_non_ascii_line(
+  self : LineTable,
+  offset : Int32,
+  encoding : Encoding,
+) -> Bool {
+  let total = self.total_len(encoding)
+  if offset < 0 || offset > total {
+    return false
+  }
+  let (starts, lens) = match encoding {
+    Utf16 => (self.line_starts_utf16, self.line_lens_utf16)
+    Utf8 => (self.line_starts_utf8, self.line_lens_utf8)
+  }
+  let mut lo = 0
+  let mut hi = starts.length() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if starts[mid] <= offset {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  let is_non_ascii = self.line_lens_utf8[lo] != self.line_lens_utf16[lo]
+  is_non_ascii && offset > starts[lo] && offset < starts[lo] + lens[lo]
+}
+
+///|
 /// Validate that `offset` lies on a legal character boundary in `text` for `encoding`:
-/// - For `Utf16`: rejects offsets splitting a UTF-16 surrogate pair (pointing at low surrogate).
-/// - For `Utf8`: rejects byte offsets splitting a multi-byte UTF-8 character.
+/// - For `Utf16`: rejects offsets splitting a UTF-16 surrogate pair or CRLF (`\r\n`).
+/// - For `Utf8`: rejects byte offsets splitting a multi-byte UTF-8 character or CRLF (`\r\n`).
 pub fn validate_char_boundary(
   text : String,
   offset : Int32,
@@ -309,6 +367,13 @@ pub fn validate_char_boundary(
             " splits a UTF-16 surrogate pair",
           )
         }
+        if cu == 10 && text.code_unit_at(offset - 1).to_int() == 13 {
+          return Err(
+            "UTF-16 offset " +
+            offset.to_string() +
+            " splits a CRLF (\\r\\n) line ending",
+          )
+        }
       }
       Ok(())
     }
@@ -319,8 +384,16 @@ pub fn validate_char_boundary(
       let n = text.length()
       let mut i = 0
       let mut u8 = 0
+      let mut prev_cu = -1
       while i < n {
         if u8 == offset {
+          if prev_cu == 13 && text.code_unit_at(i).to_int() == 10 {
+            return Err(
+              "UTF-8 byte offset " +
+              offset.to_string() +
+              " splits a CRLF (\\r\\n) line ending",
+            )
+          }
           return Ok(())
         }
         if u8 > offset {
@@ -334,11 +407,13 @@ pub fn validate_char_boundary(
         if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < n {
           let lo = text.code_unit_at(i + 1).to_int()
           if lo >= 0xDC00 && lo <= 0xDFFF {
+            prev_cu = lo
             i = i + 2
             u8 = u8 + 4
             continue
           }
         }
+        prev_cu = cu
         i = i + 1
         u8 = u8 + utf8_len_of_char(cu)
       }

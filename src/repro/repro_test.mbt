@@ -549,3 +549,42 @@ test "repro regression: JSON-escaped sensitive field value with quotes is discov
   assert_true(rep.is_1_minimal)
   assert_false(rep.repro_text.contains("secret"))
 }
+
+///|
+test "repro R2 regression: normalize_error_signature distinguishes Node footer, quoted fields, JSON errors, and error codes" {
+  // 1. Node.js stderr ends with `Node.js v22.14.0` — must skip footer and extract real error line
+  let node_err_a = "TypeError: Cannot read properties of undefined (reading 'email')\n    at parse (/app/imp.js:12:5)\n\nNode.js v22.14.0\n"
+  let node_err_b = "SyntaxError: Unexpected token '}' in JSON at position 4\n    at parse (/app/imp.js:12:5)\n\nNode.js v22.14.0\n"
+  let sig_na = @repro.normalize_error_signature(1, node_err_a)
+  let sig_nb = @repro.normalize_error_signature(1, node_err_b)
+  assert_true(sig_na is Some(_))
+  assert_true(sig_nb is Some(_))
+  assert_true(sig_na != sig_nb)
+
+  // 2. Quoted field names & JSON error tags MUST NOT be collapsed to `<VAL>`
+  let py_key_a = @repro.normalize_error_signature(1, "KeyError: 'email'\n")
+  let py_key_b = @repro.normalize_error_signature(1, "KeyError: 'port'\n")
+  assert_true(py_key_a != py_key_b)
+
+  let json_err_a = @repro.normalize_error_signature(
+    1, "{\"error\":\"case_collision\"}\n",
+  )
+  let json_err_b = @repro.normalize_error_signature(
+    1, "{\"error\":\"invalid_format\"}\n",
+  )
+  assert_true(json_err_a != json_err_b)
+
+  // 3. Error codes with distinct numbers (`ERR_101` vs `ERR_202`) MUST NOT be collapsed
+  let code_a = @repro.normalize_error_signature(1, "ERR_101: duplicate index\n")
+  let code_b = @repro.normalize_error_signature(1, "ERR_202: duplicate index\n")
+  assert_true(code_a != code_b)
+
+  // 4. Same failure with volatile temp path, email payload, and line number MUST still match
+  let same_orig = @repro.normalize_error_signature(
+    1, "DuplicateEmailError: collision on 'Lin.Chen@corp.internal' in .moonleak_repro_a1b2c3.jsonl at line 22\n",
+  )
+  let same_syn = @repro.normalize_error_signature(
+    1, "DuplicateEmailError: collision on 'User1@c1.invalid' in .moonleak_repro_ff0011.jsonl at line 2\n",
+  )
+  assert_eq(same_orig, same_syn)
+}

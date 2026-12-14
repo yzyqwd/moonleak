@@ -394,6 +394,70 @@ def build_syntax_cases() -> list[SyntaxCase]:
             syntax_arg="yaml",
             str_paths=[("pair",)],
         ),
+        # --- R3 Multiline YAML red-team cases (plain continuations, multiline quotes, multiline flow, nested block) ---
+        SyntaxCase(
+            name="yaml_multiline_plain_scalar_first_line",
+            kind="yaml",
+            filename="ml_plain1.yaml",
+            content=f"note: {oai}\n  continuation line\nnext: ok\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("note",), ("next",)],
+        ),
+        SyntaxCase(
+            name="yaml_multiline_plain_scalar_next_line",
+            kind="yaml",
+            filename="ml_plain2.yaml",
+            content=f"note:\n  {oai}\n  second continuation\nnext: ok\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("note",), ("next",)],
+        ),
+        SyntaxCase(
+            name="yaml_multiline_double_quoted_string",
+            kind="yaml",
+            filename="ml_dq.yaml",
+            content=f'msg: "prefix line\n  {oai}\n  suffix line"\nok: true\n',
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("msg",)],
+        ),
+        SyntaxCase(
+            name="yaml_multiline_single_quoted_string",
+            kind="yaml",
+            filename="ml_sq.yaml",
+            content=f"msg: 'prefix line\n  {oai}\n  suffix line'\nok: true\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("msg",)],
+        ),
+        SyntaxCase(
+            name="yaml_multiline_flow_list_and_map",
+            kind="yaml",
+            filename="ml_flow.yaml",
+            content=f"cfg: {{\n  tokens: [\n    {oai},\n    {aws}\n  ],\n  env: prod\n}}\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("cfg", "tokens", 0), ("cfg", "tokens", 1), ("cfg", "env")],
+        ),
+        SyntaxCase(
+            name="yaml_block_scalar_nested_indent_and_blank_line",
+            kind="yaml",
+            filename="ml_block_nested.yaml",
+            content=f"script: |\n  heading:\n    export KEY={oai}\n\n  export AWS={aws}\nport: 443\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("script",)],
+        ),
+        SyntaxCase(
+            name="yaml_flow_embedded_mid_scalar_secret",
+            kind="yaml",
+            filename="flow_mid.yaml",
+            content=f"items: [prefix={oai}, ok]\n",
+            strategy="placeholder",
+            syntax_arg="yaml",
+            str_paths=[("items", 0), ("items", 1)],
+        ),
         # --- JSON cases (10) ---
         SyntaxCase(
             name="json_cjk_emoji_placeholder",
@@ -1225,7 +1289,39 @@ def run_rejection_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
             ],
             "version_mismatch",
         ),
+        # R4: Missing snapshot on non-ASCII interior offset MUST NOT falsely report exact
+        (
+            "no_snapshot_utf16_surrogate_split",
+            [
+                "--offset",
+                str(rocket_u16 + 1),
+                "--encoding",
+                "utf16",
+            ],
+            "invalid_boundary",
+        ),
+        (
+            "no_snapshot_utf8_multibyte_split",
+            [
+                "--offset",
+                str(cjk_u8 + 1),
+                "--encoding",
+                "utf8",
+            ],
+            "invalid_boundary",
+        ),
     ]
+
+    # R5: CRLF split rejection (with and without snapshot)
+    crlf_orig = tmp / "crlf_rej_orig.txt"
+    crlf_view = tmp / "crlf_rej_view.txt"
+    crlf_map = tmp / "crlf_rej.map.json"
+    crlf_orig.write_bytes(f"ab\r\nkey={oai}\r\ncd\r\n".encode("utf-8"))
+    p_c = run_cli(
+        cli,
+        ["redact", str(crlf_orig), "--map", str(crlf_map), "--output", str(crlf_view)],
+    )
+    assert p_c.returncode == 0, p_c.stderr.decode()
 
     passed = 0
     failures: list[str] = []
@@ -1247,7 +1343,128 @@ def run_rejection_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
             continue
         passed += 1
 
-    return len(tests), passed, failures
+    crlf_tests = [
+        (
+            "crlf_split_with_snapshot",
+            ["--view", str(crlf_view), "--offset", "0", "--end-offset", "3", "--encoding", "utf16"],
+        ),
+        (
+            "crlf_split_without_snapshot",
+            ["--offset", "0", "--end-offset", "3", "--encoding", "utf16"],
+        ),
+    ]
+    for name, extra_args in crlf_tests:
+        res_proc = run_cli(
+            cli,
+            ["locate", "--map", str(crlf_map), "--format", "json", *extra_args],
+        )
+        if res_proc.returncode != 1:
+            failures.append(
+                f"[REJ EXIT CODE] {name}: expected exit 1, got {res_proc.returncode} (out={res_proc.stdout.decode()})"
+            )
+            continue
+        payload = json.loads(res_proc.stdout.decode("utf-8"))
+        if payload.get("status") != "invalid_boundary":
+            failures.append(
+                f"[REJ STATUS] {name}: expected invalid_boundary, got {payload.get('status')} ({payload})"
+            )
+            continue
+        passed += 1
+
+    return len(tests) + len(crlf_tests), passed, failures
+
+
+# ---------------------------------------------------------------------------
+# Suite 4 (R1): Wrong-Vault Rejection & `--delete-vault` Protection Suite
+# ---------------------------------------------------------------------------
+def run_vault_safety_suite(cli: Path, tmp: Path) -> tuple[int, int, list[str]]:
+    oai_a = syn_openai()
+    oai_b = "sk-" + "proj-1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1Uv2Wx3Y"
+    aws_c = syn_aws()
+
+    a_orig = tmp / "v_a.yaml"
+    a_view = tmp / "v_a.redacted.yaml"
+    a_map = tmp / "v_a.map.json"
+    a_vault = tmp / "v_a.vault.json"
+    a_orig.write_bytes(f"api_key: {oai_a}\nenv: a\n".encode("utf-8"))
+
+    b_orig = tmp / "v_b.yaml"
+    b_view = tmp / "v_b.redacted.yaml"
+    b_map = tmp / "v_b.map.json"
+    b_vault = tmp / "v_b.vault.json"
+    b_orig.write_bytes(f"api_key: {oai_b}\nenv: b\n".encode("utf-8"))
+
+    c_orig = tmp / "v_c.yaml"
+    c_view = tmp / "v_c.redacted.yaml"
+    c_vault = tmp / "v_c.vault.json"
+    c_orig.write_bytes(f"aws_key: {aws_c}\nenv: c\n".encode("utf-8"))
+
+    empty_vault = tmp / "v_empty.vault.json"
+    empty_vault.write_text('{"version":"1","entries":[]}', encoding="utf-8")
+
+    for src, view, mp, vt in (
+        (a_orig, a_view, a_map, a_vault),
+        (b_orig, b_view, b_map, b_vault),
+    ):
+        p = run_cli(
+            cli,
+            ["redact", str(src), "--syntax", "yaml", "--map", str(mp), "--vault", str(vt), "--output", str(view)],
+        )
+        assert p.returncode == 0, p.stderr.decode()
+    p = run_cli(cli, ["redact", str(c_orig), "--syntax", "yaml", "--vault", str(c_vault), "--output", str(c_view)])
+    assert p.returncode == 0, p.stderr.decode()
+
+    passed = 0
+    total = 5
+    failures: list[str] = []
+
+    # 1. Wrong vault with non-matching rule (C has AWS, A has OpenAI) + --delete-vault
+    out1 = tmp / "v_out1.yaml"
+    p1 = run_cli(cli, ["restore", str(a_view), "--vault", str(c_vault), "--delete-vault", "--output", str(out1)])
+    if p1.returncode == 1 and c_vault.exists() and not out1.exists():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1-1] expected exit 1 & vault preserved: rc={p1.returncode} exists={c_vault.exists()} out={out1.exists()}")
+
+    # 2. Wrong vault with COLLIDING placeholder name (`OPENAI_API_KEY_1`) WITH --map + --delete-vault
+    out2 = tmp / "v_out2.yaml"
+    p2 = run_cli(
+        cli,
+        ["restore", str(a_view), "--map", str(a_map), "--vault", str(b_vault), "--delete-vault", "--output", str(out2)],
+    )
+    if p2.returncode == 1 and b_vault.exists() and not out2.exists():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1-2] colliding vault with --map must be rejected: rc={p2.returncode} exists={b_vault.exists()} out={out2.exists()}")
+
+    # 3. Wrong vault with COLLIDING placeholder name WITHOUT --map + --delete-vault
+    out3 = tmp / "v_out3.yaml"
+    p3 = run_cli(cli, ["restore", str(a_view), "--vault", str(b_vault), "--delete-vault", "--output", str(out3)])
+    if p3.returncode == 1 and b_vault.exists() and not out3.exists():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1-3] colliding vault without --map must refuse --delete-vault: rc={p3.returncode} exists={b_vault.exists()} out={out3.exists()}")
+
+    # 4. Empty vault on redacted doc + --delete-vault
+    out4 = tmp / "v_out4.yaml"
+    p4 = run_cli(cli, ["restore", str(a_view), "--vault", str(empty_vault), "--delete-vault", "--output", str(out4)])
+    if p4.returncode == 1 and empty_vault.exists() and not out4.exists():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1-4] empty vault must be rejected & preserved: rc={p4.returncode} exists={empty_vault.exists()}")
+
+    # 5. Correct vault + --map + --delete-vault succeeds, restores exact bytes, and deletes vault
+    out5 = tmp / "v_out5.yaml"
+    p5 = run_cli(
+        cli,
+        ["restore", str(a_view), "--map", str(a_map), "--vault", str(a_vault), "--delete-vault", "--output", str(out5)],
+    )
+    if p5.returncode == 0 and (not a_vault.exists()) and out5.exists() and out5.read_bytes() == a_orig.read_bytes():
+        passed += 1
+    else:
+        failures.append(f"[VAULT R1-5] valid restore --delete-vault failed: rc={p5.returncode} exists={a_vault.exists()} err={p5.stderr.decode()}")
+
+    return total, passed, failures
 
 
 def main() -> int:
@@ -1262,8 +1479,9 @@ def main() -> int:
         s_total, s_plain, s_syn, r_total, r_ok, s_fail = run_syntax_suite(cli, tmp)
         d_total, d_naive, d_mapped, d_silent, d_fail = run_diag_suite(cli, tmp)
         j_total, j_ok, j_fail = run_rejection_suite(cli, tmp)
+        v_total, v_ok, v_fail = run_vault_safety_suite(cli, tmp)
 
-    all_failures = [*s_fail, *d_fail, *j_fail]
+    all_failures = [*s_fail, *d_fail, *j_fail, *v_fail]
 
     print("=" * 72)
     print("MoonLeak External-Parser Verification Report")
@@ -1279,6 +1497,8 @@ def main() -> int:
     print(f"   - Silent misalignments              : {d_silent}")
     print(f"3. Strict Boundary Rejection ({j_total} adversarial queries):")
     print(f"   - Correctly rejected (exit 1)       : {j_ok}/{j_total} ({j_ok / j_total * 100:.1f}%)")
+    print(f"4. Wrong-Vault & `--delete-vault` Safety ({v_total} adversarial checks):")
+    print(f"   - Passed (wrong vaults preserved)   : {v_ok}/{v_total} ({v_ok / v_total * 100:.1f}%)")
     print("=" * 72)
 
     if all_failures:

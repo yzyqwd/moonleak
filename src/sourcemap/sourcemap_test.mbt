@@ -404,6 +404,23 @@ test "sourcemap: 250 deterministic randomized documents x 4 queries (1,000 check
               }
               other => fail("reverse round-trip failed: " + other.to_string())
             }
+            // Line/column round-trip via orig `(line, col)` -> view `(line, col)` (incl. CRLF)
+            match
+              rmap.locate_orig_line_col(
+                osp.start_line,
+                osp.start_column,
+                osp.end_line,
+                osp.end_column,
+                encoding=@sourcemap.Utf16,
+                orig_text=Some(raw),
+              ) {
+              @sourcemap.Exact(vsp_lc) => {
+                assert_eq(vsp_lc.start_offset, vs)
+                assert_eq(vsp_lc.end_offset, ve)
+              }
+              other =>
+                fail("CRLF line/col round-trip failed: " + other.to_string())
+            }
             exact_checks = exact_checks + 1
           }
           other =>
@@ -464,10 +481,13 @@ test "sourcemap: 250 deterministic randomized documents x 4 queries (1,000 check
         }
         // Check 4: Query crossing segment boundary must NEVER return Exact
         if seg.view_utf16_start > 0 && seg.view_utf16_end < view.length() {
-          // Pick valid scalar boundary just before Replaced start
+          // Pick valid scalar/CRLF boundary just before Replaced start
           let prev_cu = view.code_unit_at(seg.view_utf16_start - 1).to_int()
-          let cross_s = if prev_cu >= 0xDC00 &&
-            prev_cu <= 0xDFFF &&
+          let is_low_sur = prev_cu >= 0xDC00 && prev_cu <= 0xDFFF
+          let is_crlf_lf = prev_cu == 10 &&
+            seg.view_utf16_start >= 2 &&
+            view.code_unit_at(seg.view_utf16_start - 2).to_int() == 13
+          let cross_s = if (is_low_sur || is_crlf_lf) &&
             seg.view_utf16_start >= 2 {
             seg.view_utf16_start - 2
           } else {
@@ -537,4 +557,159 @@ test "sourcemap: from_json_string rejects corrupted or non-monotonic segment/lin
     _ => false
   }
   assert_false(ok_bad_lines)
+}
+
+///|
+test "sourcemap R1/R3/R4/R5 regressions: wrong vault, multiline YAML, missing snapshot, CRLF round-trip" {
+  let k1 = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let k2 = "sk-proj-" + "1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1Uv2Wx3Y"
+  let scanner = @scanner.Scanner::default()
+
+  // R1: Wrong vault with colliding placeholder name `{{MOONLEAK_OPENAI_API_KEY_1}}` MUST be rejected
+  let doc_a = "api_key: " + k1 + "\n"
+  let doc_b = "api_key: " + k2 + "\n"
+  let vault_a = @vault.Vault::new()
+  let vault_b = @vault.Vault::new()
+  let (view_a, map_a) = @sourcemap.redact_with_map(
+    doc_a,
+    scanner.scan(doc_a, file="a.yaml"),
+    vault_a,
+    syntax=@sourcemap.Yaml,
+    file="a.yaml",
+  )
+  let _ = @sourcemap.redact_with_map(
+    doc_b,
+    scanner.scan(doc_b, file="b.yaml"),
+    vault_b,
+    syntax=@sourcemap.Yaml,
+    file="b.yaml",
+  )
+  match map_a.restore_checked(view_a, vault_b) {
+    Err(msg) => assert_true(msg.contains("fingerprint mismatch"))
+    Ok(_) => fail("expected restore_checked to reject wrong vault_b")
+  }
+  match map_a.restore_checked(view_a, vault_a) {
+    Ok((restored, cnt)) => {
+      assert_eq(restored, doc_a)
+      assert_eq(cnt, 1)
+    }
+    Err(msg) => fail("expected correct vault_a to pass: " + msg)
+  }
+
+  // R3: Multiline YAML (plain scalar continuation, multiline quoted string, multiline flow, block nested indent)
+  let ml_yaml = "note: " +
+    k1 +
+    "\n  continuation line\nmsg: \"prefix\n  " +
+    k1 +
+    "\n  suffix\"\ntokens: [\n  " +
+    k1 +
+    ",\n  ok\n]\nscript: |\n  heading:\n    export K=" +
+    k1 +
+    "\nport: 8080\n"
+  let v_ml = @vault.Vault::new()
+  let (view_ml, map_ml) = @sourcemap.redact_with_map(
+    ml_yaml,
+    scanner.scan(ml_yaml, file="ml.yaml"),
+    v_ml,
+    syntax=@sourcemap.Yaml,
+    file="ml.yaml",
+  )
+  // Multiline plain scalar wraps across continuation line
+  assert_true(
+    view_ml.contains(
+      "note: \"{{MOONLEAK_OPENAI_API_KEY_1}}\n  continuation line\"",
+    ),
+  )
+  // Inside multiline double-quoted string: NO nested double quotes added
+  assert_true(
+    view_ml.contains(
+      "msg: \"prefix\n  {{MOONLEAK_OPENAI_API_KEY_1}}\n  suffix\"",
+    ),
+  )
+  // Inside multiline flow list: comma stays OUTSIDE the quotes
+  assert_true(view_ml.contains("  \"{{MOONLEAK_OPENAI_API_KEY_1}}\",\n  ok"))
+  // Inside block scalar with deeper nested indent: verbatim, NO quotes
+  assert_true(view_ml.contains("    export K={{MOONLEAK_OPENAI_API_KEY_1}}\n"))
+  // Lossless byte-for-byte restore
+  assert_eq(map_ml.restore(view_ml, v_ml), ml_yaml)
+
+  // R4: Missing snapshot MUST NOT return Exact on interior offsets of non-ASCII text
+  let i18n = "msg: 你好🚀\napi_key: " + k1 + "\nport: 8080\n"
+  let v_i18n = @vault.Vault::new()
+  let (view_i18n, map_i18n) = @sourcemap.redact_with_map(
+    i18n,
+    scanner.scan(i18n),
+    v_i18n,
+    syntax=@sourcemap.Plain,
+  )
+  let rocket_off = sm_find_sub(view_i18n, "🚀")
+  // Mid-surrogate WITHOUT snapshot must be rejected (InvalidBoundary), never Exact
+  match
+    map_i18n.locate_view_span(
+      rocket_off + 1,
+      rocket_off + 1,
+      encoding=@sourcemap.Utf16,
+      view_text=None,
+    ) {
+    @sourcemap.InvalidBoundary(_) => ()
+    other =>
+      fail(
+        "expected InvalidBoundary without snapshot on non-ASCII line, got: " +
+        other.to_string(),
+      )
+  }
+  // Pure ASCII line (`port: 8080`) still resolves Exact even without snapshot
+  let port_off = sm_find_sub(view_i18n, "8080")
+  match
+    map_i18n.locate_view_span(
+      port_off,
+      port_off + 4,
+      encoding=@sourcemap.Utf16,
+      view_text=None,
+    ) {
+    @sourcemap.Exact(sp) =>
+      assert_eq(i18n[sp.start_offset:sp.end_offset].to_owned(), "8080")
+    other =>
+      fail(
+        "expected Exact on pure ASCII line without snapshot, got: " +
+        other.to_string(),
+      )
+  }
+
+  // R5: CRLF split rejection & bare trailing CR EOF round-trip
+  let crlf_doc = "ab\r\napi_key: " + k1 + "\r\ncd\r\n"
+  let v_crlf = @vault.Vault::new()
+  let (view_crlf, map_crlf) = @sourcemap.redact_with_map(
+    crlf_doc,
+    scanner.scan(crlf_doc),
+    v_crlf,
+    syntax=@sourcemap.Plain,
+  )
+  // Offset 3 sits right between `\r` (2) and `\n` (3): must reject BOTH with and without snapshot
+  match
+    map_crlf.locate_view_span(
+      0,
+      3,
+      encoding=@sourcemap.Utf16,
+      view_text=Some(view_crlf),
+    ) {
+    @sourcemap.InvalidBoundary(msg) => assert_true(msg.contains("CRLF"))
+    other =>
+      fail(
+        "expected CRLF InvalidBoundary with snapshot, got: " + other.to_string(),
+      )
+  }
+  match
+    map_crlf.locate_view_span(0, 3, encoding=@sourcemap.Utf16, view_text=None) {
+    @sourcemap.InvalidBoundary(msg) => assert_true(msg.contains("CRLF"))
+    other =>
+      fail(
+        "expected CRLF InvalidBoundary without snapshot, got: " +
+        other.to_string(),
+      )
+  }
+  // Bare trailing `\r` at EOF round-trips cleanly through `(line, col)`
+  let bare_cr_lt = @sourcemap.LineTable::build("abc\r")
+  let (el, ec) = bare_cr_lt.offset_to_line_col(4, @sourcemap.Utf16)
+  assert_eq(bare_cr_lt.line_col_to_offset(el, ec, @sourcemap.Utf16), Ok(4))
 }

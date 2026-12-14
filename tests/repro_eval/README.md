@@ -1,10 +1,10 @@
 # External-Program Verification Suite for `moonleak repro` (`tests/repro_eval`)
 
-This directory provides an **independent 16-case external-program verification suite** for MoonLeak's fault-preserving privacy minimal reproducer (`src/repro` + `moonleak repro`).
+This directory provides an **independent 18-case external-program verification suite** for MoonLeak's fault-preserving privacy minimal reproducer (`src/repro` + `moonleak repro`).
 
-All minimization (`ddmin`), post-synthesis minimization, relation-lattice search, format-valid synthetic generation, exact exit-code + signature verification, empty-input boundary verification, determinism verification, and two-layer zero-residual auditing run inside the **compiled pure MoonBit native CLI (`cli.exe repro`)**. This Python harness only provides 16 heterogeneous external failure oracles (real SQLite, PyYAML, Node.js, and Python validators) and performs independent clean-room replay & residual verification.
+All minimization (`ddmin`), post-synthesis minimization, relation-lattice search, format-valid synthetic generation, exact exit-code + signature verification, empty-input boundary verification, determinism verification, and two-layer zero-residual auditing run inside the **compiled pure MoonBit native CLI (`cli.exe repro`)**. This Python harness provides 18 heterogeneous external failure oracles (real SQLite, PyYAML, Node.js, and Python validators), performs independent clean-room 2× replay & residual verification, and **independently verifies 1-minimality** by deleting every exported line (including `1 -> 0` empty input) and re-running the external oracle directly.
 
-## Test Matrix (11 Reproducible + 5 Adversarial Rejections)
+## Test Matrix (11 Reproducible + 7 Adversarial Rejections)
 
 1. `01_pdf_case_collision`: Email importer case-insensitive index collision (`CaseEq`)
 2. `02_pdf_plus_tag_collision`: Email `+tag` normalization index collision (`PlusTagEq`)
@@ -22,6 +22,8 @@ All minimization (`ddmin`), post-synthesis minimization, relation-lattice search
 14. `14_REJECT_diff_exit_code_same_word`: Original fails with `exit=13` while candidate fails with `exit=11` printing the same broad word `"ERROR"` (must reject, never conflate exit codes)
 15. `15_REJECT_no_expect_sig_same_exit1_diff_err`: `--expect-sig` omitted; both fail with `exit=1` but print distinct error types `CaseCollisionError` vs `FormatError` (normalized error-line fingerprinting must reject)
 16. `16_REJECT_empty_input_also_fails`: Oracle fails identically even on empty `""` input (must exit 1 with `rejected_empty_input_fails`, never export a vacuous 1-line sample)
+17. `17_REJECT_no_expect_sig_node_footer_diff_err`: `--expect-sig` omitted on Node.js oracle where both failures exit 1 and end with `Node.js v22.14.0` footer (`TypeError` vs `SyntaxError`; must skip footer and reject `rejected_unreproducible`)
+18. `18_REJECT_no_expect_sig_quoted_errcode_diff`: `--expect-sig` omitted on Python oracle where both failures exit 1 with distinct error codes and quoted field names (`ERR_101 KeyError: 'tenant_secret_index'` vs `ERR_202 KeyError: 'synthetic_domain_rejected'`; must reject `rejected_unreproducible`)
 
 ## How to Run
 

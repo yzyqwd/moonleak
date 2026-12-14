@@ -295,6 +295,38 @@ print('ERR_EMPTY_OR_BROKEN_ENV', file=sys.stderr)
 sys.exit(19)
 """
 
+    scripts["node_footer_diff_err.js"] = """
+const fs = require('fs');
+for (const ln of fs.readFileSync(process.argv[2], 'utf8').split(/\\r?\\n/).filter(Boolean)) {
+  const obj = JSON.parse(ln);
+  if ((obj.email || '').includes('privcorp.internal')) {
+    console.error("TypeError: Cannot read properties of undefined (reading 'tenant')");
+    console.error("    at importRow (/app/importer.js:12:5)");
+    console.error("Node.js v22.14.0");
+    process.exit(1);
+  } else {
+    console.error("SyntaxError: Invalid synthetic email domain in stage 0");
+    console.error("    at importRow (/app/importer.js:12:5)");
+    console.error("Node.js v22.14.0");
+    process.exit(1);
+  }
+}
+process.exit(0);
+"""
+
+    scripts["quoted_and_errcode_diff.py"] = """
+import json, sys
+for raw in open(sys.argv[1], encoding='utf-8'):
+    s = raw.strip()
+    if not s: continue
+    em = json.loads(s)['email']
+    if 'privcorp.internal' in em:
+        print("ERR_101 KeyError: 'tenant_secret_index'", file=sys.stderr); sys.exit(1)
+    else:
+        print("ERR_202 KeyError: 'synthetic_domain_rejected'", file=sys.stderr); sys.exit(1)
+sys.exit(0)
+"""
+
     paths: dict[str, Path] = {}
     for name, body in scripts.items():
         p = odir / name
@@ -303,16 +335,20 @@ sys.exit(19)
     return paths
 
 
-def run_oracle_direct(argv: list[str], sig_re: str) -> bool:
+def run_oracle_direct(argv: list[str], sig_re: str, expected_rc: int | None = None) -> tuple[int, bool]:
     p = subprocess.run(argv, capture_output=True, check=False)
     if p.returncode == 0:
-        return False
+        return p.returncode, False
+    if expected_rc is not None and p.returncode != expected_rc:
+        return p.returncode, False
     combined = (
         p.stdout.decode("utf-8", errors="replace")
         + "\n"
         + p.stderr.decode("utf-8", errors="replace")
     )
-    return re.search(sig_re, combined) is not None
+    if not sig_re:
+        return p.returncode, len(combined.strip()) > 0
+    return p.returncode, re.search(sig_re, combined) is not None
 
 
 def main() -> int:
@@ -554,6 +590,28 @@ def main() -> int:
                 lambda p: [sys.executable, str(O["empty_also_fails.py"]), str(p)],
                 "ERR_EMPTY_OR_BROKEN_ENV",
             ),
+            (
+                "17_REJECT_no_expect_sig_node_footer_diff_err",
+                "rejected_unreproducible",
+                "node_footer.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"ops@privcorp.internal"}\n',
+                f'node "{O["node_footer_diff_err.js"]}" {{file}}',
+                lambda p: ["node", str(O["node_footer_diff_err.js"]), str(p)],
+                "",
+            ),
+            (
+                "18_REJECT_no_expect_sig_quoted_errcode_diff",
+                "rejected_unreproducible",
+                "quoted_err.jsonl",
+                ["email"],
+                [],
+                '{"id":1,"email":"ops@privcorp.internal"}\n',
+                f'{py} "{O["quoted_and_errcode_diff.py"]}" {{file}}',
+                lambda p: [sys.executable, str(O["quoted_and_errcode_diff.py"]), str(p)],
+                "",
+            ),
         ]
 
         repro_ok = 0
@@ -565,7 +623,7 @@ def main() -> int:
         failures: list[str] = []
 
         print("=" * 90)
-        print("MoonLeak Pure-MoonBit CLI `repro` — 16-Case External-Program Verification Report")
+        print("MoonLeak Pure-MoonBit CLI `repro` — 18-Case External-Program Verification Report")
         print("=" * 90)
 
         for name, expect_repro, fname, fields, forbidden, content, cmd_tmpl, direct_fn, sig in cases:
@@ -606,7 +664,7 @@ def main() -> int:
                     capture_output=True,
                     check=False,
                 )
-                bl_pass = run_oracle_direct(direct_fn(bl_out), sig)
+                _, bl_pass = run_oracle_direct(direct_fn(bl_out), sig)
                 if bl_pass:
                     plain_ok += 1
 
@@ -621,21 +679,51 @@ def main() -> int:
                     failures.append(f"{name}: residual original token(s) leaked: {leaked}")
                     continue
 
-                # Independent clean-room 2x replay in brand-new temp dir
+                # Independent clean-room 2x replay + TRUE independent 1-minimality check (R6)
+                exp_rc = int(rep.get("expected_exit_code", 0))
+                exp_lines = exported.splitlines(keepends=True)
+                if len(exp_lines) != rep.get("reduced_lines") or len(exp_lines) < 1:
+                    failures.append(
+                        f"{name}: exported line count {len(exp_lines)} != reported reduced_lines {rep.get('reduced_lines')}"
+                    )
+                    continue
                 with tempfile.TemporaryDirectory(prefix="moonleak_cr_") as cr:
                     cr_file = Path(cr) / fname
                     cr_file.write_bytes(exported.encode("utf-8"))
-                    cr_ok = run_oracle_direct(direct_fn(cr_file), sig) and run_oracle_direct(direct_fn(cr_file), sig)
-                if not cr_ok:
-                    failures.append(f"{name}: clean-room replay failed for exported repro")
+                    rc1, ok1 = run_oracle_direct(direct_fn(cr_file), sig, expected_rc=exp_rc)
+                    rc2, ok2 = run_oracle_direct(direct_fn(cr_file), sig, expected_rc=exp_rc)
+                    cr_ok = ok1 and ok2 and rc1 == exp_rc and rc2 == exp_rc
+                    if not cr_ok:
+                        failures.append(
+                            f"{name}: clean-room replay failed (rc1={rc1}, rc2={rc2}, expected_rc={exp_rc})"
+                        )
+                        continue
+                    # Independently delete every single line (including 1 -> 0 empty input)
+                    indep_1_min = True
+                    redundant_idx = -1
+                    for drop_i in range(len(exp_lines)):
+                        sub_txt = "".join(exp_lines[:drop_i] + exp_lines[drop_i + 1 :])
+                        sub_file = Path(cr) / f"min_drop_{drop_i}_{fname}"
+                        sub_file.write_bytes(sub_txt.encode("utf-8"))
+                        _, sub_fails = run_oracle_direct(direct_fn(sub_file), sig, expected_rc=exp_rc)
+                        if sub_fails:
+                            indep_1_min = False
+                            redundant_idx = drop_i
+                            break
+                if not indep_1_min:
+                    failures.append(
+                        f"{name}: INDEPENDENT 1-minimality check FAILED (dropping line {redundant_idx} still reproduced failure!)"
+                    )
+                    continue
+                if not rep.get("is_1_minimal"):
+                    failures.append(f"{name}: CLI report reported is_1_minimal=False")
                     continue
 
                 repro_ok += 1
-                if rep.get("is_1_minimal"):
-                    minimal_ok += 1
+                minimal_ok += 1
                 print(
                     f"[PASS] {name:38s} | {rep['orig_lines']:2d}->{rep['reduced_lines']:2d} lines | "
-                    f"1-min={rep['is_1_minimal']} | rels={rep['relations_kept']} | "
+                    f"indep-1-min=True | rels={rep['relations_kept']} | "
                     f"calls={rep['oracle_calls']} | plain_redact={bl_pass}"
                 )
             else:
@@ -652,7 +740,7 @@ def main() -> int:
         print("=" * 90)
         print(f"Pure-MoonBit `repro` Clean-Room Pass   : {repro_ok}/{repro_total}")
         print(f"  - Baseline (Plain `redact --pii`)    : {plain_ok}/{repro_total}")
-        print(f"  - 1-Minimal Verified                 : {minimal_ok}/{repro_total}")
+        print(f"  - 1-Minimal Independently Verified   : {minimal_ok}/{repro_total}")
         print(f"Adversarial Rejections (No Export)     : {reject_ok}/{reject_total}")
         print(f"Original Sensitive Residuals           : 0")
         print("=" * 90)
@@ -662,7 +750,7 @@ def main() -> int:
             for f in failures:
                 print("  -", f)
             return 1
-        print("\nALL 16 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
+        print("\nALL 18 EXTERNAL-PROGRAM `moonleak repro` VERIFICATIONS PASSED.")
         return 0
 
 

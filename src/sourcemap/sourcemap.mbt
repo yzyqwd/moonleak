@@ -80,6 +80,7 @@ pub struct RedactionMap {
   syntax_mode : SyntaxMode
   orig_digest : String
   view_digest : String
+  vault_digest : String
   orig_lines : LineTable
   view_lines : LineTable
   segments : Array[MapSegment]
@@ -165,6 +166,7 @@ pub fn redact_with_map(
         syntax_mode: resolved_syntax,
         orig_digest: digest,
         view_digest: digest,
+        vault_digest: vault.fingerprint(),
         orig_lines,
         view_lines: orig_lines,
         segments,
@@ -187,6 +189,7 @@ pub fn redact_with_map(
   let mut orig_u8 = 0
   let mut view_u8 = 0
   let mut active_yaml_quote_end = -1
+  let mut active_yaml_quote_char = 34
 
   for f in ordered {
     if f.start_offset < orig_u16 || f.start_offset >= n {
@@ -200,7 +203,7 @@ pub fn redact_with_map(
       spans_overlap_any(f.start_offset, raw_end, existing_spans) {
       continue
     }
-    // Close any pending compound YAML plain-scalar quote before this finding if it starts past it
+    // Close any pending compound/multiline YAML plain-scalar quote before this finding
     if active_yaml_quote_end >= 0 && f.start_offset >= active_yaml_quote_end {
       if active_yaml_quote_end > orig_u16 {
         let gap_u16 = active_yaml_quote_end - orig_u16
@@ -225,7 +228,8 @@ pub fn redact_with_map(
         orig_u8 = orig_u8 + gap_u8
         view_u8 = view_u8 + gap_u8
       }
-      out.write_string("\"")
+      let q_str = if active_yaml_quote_char == 39 { "'" } else { "\"" }
+      out.write_string(q_str)
       segments.push({
         kind: Replaced,
         orig_utf16_start: orig_u16,
@@ -243,6 +247,7 @@ pub fn redact_with_map(
       view_u16 = view_u16 + 1
       view_u8 = view_u8 + 1
       active_yaml_quote_end = -1
+      active_yaml_quote_char = 34
     }
     // In JSON mode, extend escaped PEM spans before allocating vault token so full key is stored
     let (pre_start, pre_end) = match resolved_syntax {
@@ -277,24 +282,89 @@ pub fn redact_with_map(
     let raw_rep = vault.allocate_for_finding(adjusted_finding, reserved_tokens)
     let inside_active_yaml = active_yaml_quote_end >= 0 &&
       pre_end <= active_yaml_quote_end
-    let (edit_s, edit_e, view_rep, syntax_wrapped, compound_quote_end) = match
-      resolved_syntax {
-      Plain | Auto => (pre_start, pre_end, raw_rep, false, -1)
+    let (
+      edit_s,
+      edit_e,
+      view_rep,
+      syntax_wrapped,
+      compound_quote_start,
+      compound_quote_end,
+      compound_quote_char,
+    ) = match resolved_syntax {
+      Plain | Auto => (pre_start, pre_end, raw_rep, false, -1, -1, 0)
       Json => {
         let (s, e, r, w) = adapt_edit_for_json(
           text, json_strings, adjusted_finding, pre_start, pre_end, raw_rep,
         )
-        (s, e, r, w, -1)
+        (s, e, r, w, -1, -1, 0)
       }
       Yaml =>
         adapt_edit_for_yaml(
-          text, pre_start, pre_end, raw_rep, inside_active_yaml,
+          text, pre_start, pre_end, raw_rep, inside_active_yaml, active_yaml_quote_char,
+          orig_u16,
         )
     }
     if edit_s < orig_u16 || edit_e <= edit_s || edit_e > n {
       continue
     }
-    // Emit preceding Unchanged segment
+    let open_quote_at = if compound_quote_end > edit_e ||
+      (compound_quote_start >= orig_u16 && compound_quote_start < edit_s) {
+      if compound_quote_start >= orig_u16 && compound_quote_start <= edit_s {
+        compound_quote_start
+      } else {
+        edit_s
+      }
+    } else {
+      -1
+    }
+    // Emit Unchanged segment before open syntax-quote (if opening before edit_s)
+    if open_quote_at >= 0 && open_quote_at > orig_u16 {
+      let gap_u16 = open_quote_at - orig_u16
+      let gap_u8 = utf8_byte_len_slice(text, orig_u16, open_quote_at)
+      out.write_view(text[orig_u16:open_quote_at])
+      segments.push({
+        kind: Unchanged,
+        orig_utf16_start: orig_u16,
+        orig_utf16_end: open_quote_at,
+        view_utf16_start: view_u16,
+        view_utf16_end: view_u16 + gap_u16,
+        orig_utf8_start: orig_u8,
+        orig_utf8_end: orig_u8 + gap_u8,
+        view_utf8_start: view_u8,
+        view_utf8_end: view_u8 + gap_u8,
+        rule_id: "",
+        placeholder: "",
+        syntax_wrapped: false,
+      })
+      orig_u16 = open_quote_at
+      view_u16 = view_u16 + gap_u16
+      orig_u8 = orig_u8 + gap_u8
+      view_u8 = view_u8 + gap_u8
+    }
+    // If opening a compound/multiline YAML plain-scalar quote wrapper, emit 0-orig-len leading quote
+    if open_quote_at >= 0 {
+      let q_str = if compound_quote_char == 39 { "'" } else { "\"" }
+      out.write_string(q_str)
+      segments.push({
+        kind: Replaced,
+        orig_utf16_start: orig_u16,
+        orig_utf16_end: orig_u16,
+        view_utf16_start: view_u16,
+        view_utf16_end: view_u16 + 1,
+        orig_utf8_start: orig_u8,
+        orig_utf8_end: orig_u8,
+        view_utf8_start: view_u8,
+        view_utf8_end: view_u8 + 1,
+        rule_id: "syntax-quote",
+        placeholder: "",
+        syntax_wrapped: true,
+      })
+      view_u16 = view_u16 + 1
+      view_u8 = view_u8 + 1
+      active_yaml_quote_end = compound_quote_end
+      active_yaml_quote_char = if compound_quote_char == 39 { 39 } else { 34 }
+    }
+    // Emit preceding Unchanged segment up to edit_s
     if edit_s > orig_u16 {
       let gap_u16 = edit_s - orig_u16
       let gap_u8 = utf8_byte_len_slice(text, orig_u16, edit_s)
@@ -317,27 +387,6 @@ pub fn redact_with_map(
       view_u16 = view_u16 + gap_u16
       orig_u8 = orig_u8 + gap_u8
       view_u8 = view_u8 + gap_u8
-    }
-    // If opening a compound YAML plain-scalar double-quote wrapper, emit 0-orig-len leading `"`
-    if compound_quote_end > edit_e {
-      out.write_string("\"")
-      segments.push({
-        kind: Replaced,
-        orig_utf16_start: orig_u16,
-        orig_utf16_end: orig_u16,
-        view_utf16_start: view_u16,
-        view_utf16_end: view_u16 + 1,
-        orig_utf8_start: orig_u8,
-        orig_utf8_end: orig_u8,
-        view_utf8_start: view_u8,
-        view_utf8_end: view_u8 + 1,
-        rule_id: "syntax-quote",
-        placeholder: "",
-        syntax_wrapped: true,
-      })
-      view_u16 = view_u16 + 1
-      view_u8 = view_u8 + 1
-      active_yaml_quote_end = compound_quote_end
     }
     // Emit Replaced segment
     let rep_orig_u16 = edit_e - edit_s
@@ -395,7 +444,8 @@ pub fn redact_with_map(
       orig_u8 = orig_u8 + gap_u8
       view_u8 = view_u8 + gap_u8
     }
-    out.write_string("\"")
+    let q_str = if active_yaml_quote_char == 39 { "'" } else { "\"" }
+    out.write_string(q_str)
     segments.push({
       kind: Replaced,
       orig_utf16_start: orig_u16,
@@ -442,6 +492,7 @@ pub fn redact_with_map(
     syntax_mode: resolved_syntax,
     orig_digest: document_digest(text),
     view_digest: document_digest(view_text),
+    vault_digest: vault.fingerprint(),
     orig_lines: LineTable::build(text),
     view_lines: LineTable::build(view_text),
     segments,
@@ -548,6 +599,21 @@ pub fn RedactionMap::locate_view_span(
       ")",
     )
   }
+  // Always reject offsets splitting CRLF (`\r\n`), with or without snapshot text
+  if self.view_lines.is_inside_crlf(start_off, encoding) {
+    return InvalidBoundary(
+      "view start_offset (" +
+      start_off.to_string() +
+      ") splits a CRLF (\\r\\n) line ending",
+    )
+  }
+  if end_off != start_off && self.view_lines.is_inside_crlf(end_off, encoding) {
+    return InvalidBoundary(
+      "view end_offset (" +
+      end_off.to_string() +
+      ") splits a CRLF (\\r\\n) line ending",
+    )
+  }
   match view_text {
     Some(txt) => {
       match validate_char_boundary(txt, start_off, encoding) {
@@ -566,6 +632,23 @@ pub fn RedactionMap::locate_view_span(
   if self.segments.length() == 0 {
     return Exact(self.orig_lines.make_span(0, 0, encoding))
   }
+  // Helper: without snapshot text, refuse certifying `Exact` on interior offsets
+  // of a non-ASCII segment on a non-ASCII line where surrogate/UTF-8 splits cannot be ruled out.
+  let needs_snapshot_for_seg = fn(seg : MapSegment, off : Int32) -> Bool {
+    if view_text is Some(_) {
+      return false
+    }
+    let seg_non_ascii = seg.view_utf8_end - seg.view_utf8_start !=
+      seg.view_utf16_end - seg.view_utf16_start
+    if !seg_non_ascii {
+      return false
+    }
+    let (vs, ve) = seg_view_bounds(seg, encoding)
+    if off <= vs || off >= ve {
+      return false
+    }
+    self.view_lines.is_interior_non_ascii_line(off, encoding)
+  }
   // Point query (`start_off == end_off`) via O(log S) binary search
   if start_off == end_off {
     let first_idx = lower_bound_seg_index(
@@ -583,6 +666,13 @@ pub fn RedactionMap::locate_view_span(
       }
       if start_off >= vs && start_off <= ve {
         if seg.kind == Unchanged {
+          if needs_snapshot_for_seg(seg, start_off) {
+            return InvalidBoundary(
+              "snapshot text (--view) is required to verify character boundary at offset " +
+              start_off.to_string() +
+              " inside non-ASCII text",
+            )
+          }
           let (os, oe) = seg_orig_bounds(seg, encoding)
           let mapped = @core.map_view_point_in_unchanged(
             start_off, os, oe, vs, ve,
@@ -631,6 +721,16 @@ pub fn RedactionMap::locate_view_span(
       start_off, end_off, vs, ve, is_rep,
     )
     if cls == @core.CLASS_EXACT {
+      if needs_snapshot_for_seg(seg, start_off) ||
+        needs_snapshot_for_seg(seg, end_off) {
+        return InvalidBoundary(
+          "snapshot text (--view) is required to verify character boundaries for span [" +
+          start_off.to_string() +
+          ", " +
+          end_off.to_string() +
+          "] inside non-ASCII text",
+        )
+      }
       let mapped_s = @core.map_view_point_in_unchanged(
         start_off, os, oe, vs, ve,
       )
@@ -763,6 +863,21 @@ pub fn RedactionMap::locate_orig_span(
       ")",
     )
   }
+  // Always reject offsets splitting CRLF (`\r\n`), with or without snapshot text
+  if self.orig_lines.is_inside_crlf(start_off, encoding) {
+    return InvalidBoundary(
+      "orig start_offset (" +
+      start_off.to_string() +
+      ") splits a CRLF (\\r\\n) line ending",
+    )
+  }
+  if end_off != start_off && self.orig_lines.is_inside_crlf(end_off, encoding) {
+    return InvalidBoundary(
+      "orig end_offset (" +
+      end_off.to_string() +
+      ") splits a CRLF (\\r\\n) line ending",
+    )
+  }
   match orig_text {
     Some(txt) => {
       match validate_char_boundary(txt, start_off, encoding) {
@@ -781,6 +896,21 @@ pub fn RedactionMap::locate_orig_span(
   if self.segments.length() == 0 {
     return Exact(self.view_lines.make_span(0, 0, encoding))
   }
+  let needs_snapshot_for_orig_seg = fn(seg : MapSegment, off : Int32) -> Bool {
+    if orig_text is Some(_) {
+      return false
+    }
+    let seg_non_ascii = seg.orig_utf8_end - seg.orig_utf8_start !=
+      seg.orig_utf16_end - seg.orig_utf16_start
+    if !seg_non_ascii {
+      return false
+    }
+    let (os, oe) = seg_orig_bounds(seg, encoding)
+    if off <= os || off >= oe {
+      return false
+    }
+    self.orig_lines.is_interior_non_ascii_line(off, encoding)
+  }
   if start_off == end_off {
     let first_idx = lower_bound_seg_index(
       self.segments,
@@ -797,6 +927,13 @@ pub fn RedactionMap::locate_orig_span(
       }
       if start_off >= os && start_off <= oe {
         if seg.kind == Unchanged {
+          if needs_snapshot_for_orig_seg(seg, start_off) {
+            return InvalidBoundary(
+              "snapshot text (--orig) is required to verify character boundary at offset " +
+              start_off.to_string() +
+              " inside non-ASCII text",
+            )
+          }
           let (vs, ve) = seg_view_bounds(seg, encoding)
           let mapped = @core.map_orig_point_in_unchanged(
             start_off, os, oe, vs, ve,
@@ -842,6 +979,16 @@ pub fn RedactionMap::locate_orig_span(
       start_off, end_off, os, oe, is_rep,
     )
     if cls == @core.CLASS_EXACT {
+      if needs_snapshot_for_orig_seg(seg, start_off) ||
+        needs_snapshot_for_orig_seg(seg, end_off) {
+        return InvalidBoundary(
+          "snapshot text (--orig) is required to verify character boundaries for span [" +
+          start_off.to_string() +
+          ", " +
+          end_off.to_string() +
+          "] inside non-ASCII text",
+        )
+      }
       let mapped_s = @core.map_orig_point_in_unchanged(
         start_off, os, oe, vs, ve,
       )
@@ -921,6 +1068,67 @@ pub fn RedactionMap::locate_orig_line_col(
 }
 
 ///|
+/// Strictly verify vault binding and restore `view_text` using both `self` and `vault`.
+/// Rejects wrong vaults via:
+/// 1. `vault_digest` SHA-256 fingerprint match (catches wrong vaults even when both vaults
+///    happen to contain colliding placeholder names like `{{MOONLEAK_OPENAI_API_KEY_1}}`).
+/// 2. Exact `orig_digest` verification whenever `view_text` matches `self.view_digest`
+///    and all non-quote replaced segments use reversible placeholders.
+/// Returns `Ok((restored_text, replaced_count))` or `Err(reason)`.
+pub fn RedactionMap::restore_checked(
+  self : RedactionMap,
+  view_text : String,
+  vault : @vault.Vault,
+) -> Result[(String, Int32), String] {
+  if self.vault_digest.length() > 0 && vault.fingerprint() != self.vault_digest {
+    return Err(
+      "vault fingerprint mismatch: provided vault does not match this source map",
+    )
+  }
+  if document_digest(view_text) != self.view_digest {
+    return Ok(vault.restore_with_stats(view_text))
+  }
+  let buf = StringBuilder()
+  let mut cursor = 0
+  let mut replaced_count = 0
+  let mut all_reversible = true
+  let n = view_text.length()
+  for seg in self.segments {
+    if seg.kind == Replaced {
+      if seg.view_utf16_start > cursor && seg.view_utf16_start <= n {
+        buf.write_view(view_text[cursor:seg.view_utf16_start])
+      }
+      if seg.rule_id != "syntax-quote" {
+        if seg.placeholder.has_prefix("{{MOONLEAK_") {
+          let (restored_piece, cnt) = vault.restore_with_stats(seg.placeholder)
+          if cnt == 0 {
+            return Err(
+              "missing vault entry for placeholder `" + seg.placeholder + "`",
+            )
+          }
+          replaced_count = replaced_count + cnt
+          buf.write_string(restored_piece)
+        } else {
+          all_reversible = false
+          buf.write_string(seg.placeholder)
+        }
+      }
+      cursor = seg.view_utf16_end
+    }
+  }
+  if cursor < n {
+    buf.write_view(view_text[cursor:n])
+  }
+  let restored = buf.to_string()
+  if all_reversible && document_digest(restored) != self.orig_digest {
+    return Err(
+      "restored document digest does not match source map original digest (wrong or corrupted vault)",
+    )
+  }
+  Ok((restored, replaced_count))
+}
+
+///|
 /// Losslessly restore a syntax-preserved redacted snapshot back to the exact original
 /// text using both `self` (to strip any syntax-added outer quotes) and `vault`.
 /// Falls back to standard `vault.restore(view_text)` if `view_text` has been edited
@@ -990,6 +1198,9 @@ pub fn RedactionMap::to_json_string(self : RedactionMap) -> String {
   root.set("syntax_mode", Json::string(self.syntax_mode.as_str()))
   root.set("orig_digest", Json::string(self.orig_digest))
   root.set("view_digest", Json::string(self.view_digest))
+  if self.vault_digest.length() > 0 {
+    root.set("vault_digest", Json::string(self.vault_digest))
+  }
   root.set("orig_lines", self.orig_lines.to_json())
   root.set("view_lines", self.view_lines.to_json())
   root.set("segments", Json::array(segs_json))
@@ -1037,6 +1248,10 @@ pub fn RedactionMap::from_json_string(
       }
       let orig_digest = req_str_field(root, "orig_digest")
       let view_digest = req_str_field(root, "view_digest")
+      let vault_digest = match root.get("vault_digest") {
+        Some(String(s)) => s
+        _ => ""
+      }
       let orig_lines = match root.get("orig_lines") {
         Some(v) =>
           match LineTable::from_json(v) {
@@ -1154,6 +1369,7 @@ pub fn RedactionMap::from_json_string(
         syntax_mode,
         orig_digest,
         view_digest,
+        vault_digest,
         orig_lines,
         view_lines,
         segments,

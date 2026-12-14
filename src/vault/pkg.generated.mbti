@@ -51,7 +51,9 @@ pub struct Vault {
   // private fields
 }
 pub fn Vault::allocate_for_finding(Self, @scanner.Finding, Map[String, Bool]) -> String
+pub fn Vault::bind_snapshot_digests(Self, String, String) -> Unit
 pub fn Vault::entries(Self) -> Array[VaultEntry]
+pub fn Vault::fingerprint(Self) -> String
 pub fn Vault::from_json_string(String) -> Self raise VaultError
 pub fn Vault::is_empty(Self) -> Bool
 pub fn Vault::len(Self) -> Int32
@@ -59,6 +61,9 @@ pub fn Vault::new(strategy? : RedactStrategy) -> Self
 pub fn Vault::policy(Self) -> RedactPolicy
 pub fn Vault::redact(Self, String, Array[@scanner.Finding]) -> String
 pub fn Vault::restore(Self, String) -> String
+pub fn Vault::restore_with_stats(Self, String) -> (String, Int32)
+pub fn Vault::source_orig_digest(Self) -> String
+pub fn Vault::source_view_digest(Self) -> String
 pub fn Vault::strategy(Self) -> RedactStrategy
 pub fn Vault::stream_restorer(Self) -> StreamRestorer
 pub fn Vault::to_json_string(Self) -> String

@@ -77,6 +77,8 @@ pub struct Vault {
   priv placeholder_to_secret : Map[String, String]
   priv counters : Map[String, Int32]
   priv policy : RedactPolicy
+  priv mut source_orig_digest : String
+  priv mut source_view_digest : String
 }
 
 ///|
@@ -93,7 +95,79 @@ pub fn Vault::with_policy(policy : RedactPolicy) -> Vault {
     placeholder_to_secret: Map([]),
     counters: Map([]),
     policy,
+    source_orig_digest: "",
+    source_view_digest: "",
   }
+}
+
+///|
+/// Bind SHA-256 digests of the original and redacted documents that produced this vault
+/// (zero raw secrets) so CLI `restore --delete-vault` can detect wrong-vault mismatches.
+pub fn Vault::bind_snapshot_digests(
+  self : Vault,
+  orig_digest : String,
+  view_digest : String,
+) -> Unit {
+  self.source_orig_digest = orig_digest
+  self.source_view_digest = view_digest
+}
+
+///|
+pub fn Vault::source_orig_digest(self : Vault) -> String {
+  self.source_orig_digest
+}
+
+///|
+pub fn Vault::source_view_digest(self : Vault) -> String {
+  self.source_view_digest
+}
+
+///|
+fn vault_str_to_utf8_bytes(s : String) -> Bytes {
+  let arr : Array[Byte] = []
+  for ch in s {
+    let cp = ch.to_int()
+    if cp <= 0x7F {
+      arr.push(cp.to_byte())
+    } else if cp <= 0x7FF {
+      arr.push((0xC0 | (cp >> 6)).to_byte())
+      arr.push((0x80 | (cp & 0x3F)).to_byte())
+    } else if cp <= 0xFFFF {
+      arr.push((0xE0 | (cp >> 12)).to_byte())
+      arr.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+      arr.push((0x80 | (cp & 0x3F)).to_byte())
+    } else {
+      arr.push((0xF0 | (cp >> 18)).to_byte())
+      arr.push((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+      arr.push((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+      arr.push((0x80 | (cp & 0x3F)).to_byte())
+    }
+  }
+  Bytes::from_array(arr)
+}
+
+///|
+fn vault_sha256_hex(s : String) -> String {
+  let digest = @crypto.sha256(vault_str_to_utf8_bytes(s))
+  @crypto.bytes_to_hex_string(digest)
+}
+
+///|
+/// Compute a deterministic SHA-256 fingerprint of this vault's `(placeholder, sha256(original))`
+/// bindings without exposing any raw secrets. Used by `RedactionMap` to reject wrong vaults
+/// even when two unrelated vaults happen to share identical placeholder names (`..._1`).
+pub fn Vault::fingerprint(self : Vault) -> String {
+  let pairs : Array[String] = []
+  for entry in self.entries {
+    pairs.push(entry.placeholder + ":" + vault_sha256_hex(entry.original))
+  }
+  pairs.sort()
+  let buf = StringBuilder()
+  for p in pairs {
+    buf.write_string(p)
+    buf.write_char('\n')
+  }
+  vault_sha256_hex(buf.to_string())
 }
 
 ///|
@@ -450,19 +524,24 @@ pub fn Vault::redact(
 }
 
 ///|
-/// Restore all `{{MOONLEAK_...}}` placeholders in `text` back to their original values.
+/// Restore all `{{MOONLEAK_...}}` placeholders in `text` back to their original values
+/// and return `(restored_text, replaced_count)`.
 /// Tolerates benign LLM formatting drift (inner spaces/tabs and ASCII case changes such as
 /// `{{ moonleak_key_1 }}`), while staying strictly Fail-Open for unknown or corrupted IDs.
 /// Single-pass scanner ensures replacement values containing braces are never re-expanded
 /// and UTF-16 surrogate pairs (e.g. Emoji) are preserved losslessly.
-pub fn Vault::restore(self : Vault, text : String) -> String {
+pub fn Vault::restore_with_stats(
+  self : Vault,
+  text : String,
+) -> (String, Int32) {
   if self.placeholder_to_secret.is_empty() || text.length() == 0 {
-    return text
+    return (text, 0)
   }
   let buf = StringBuilder()
   let n = text.length()
   let mut i = 0
   let mut seg_start = 0
+  let mut replaced_count = 0
   while i < n {
     if text.code_unit_at(i) == '{' {
       match classify_placeholder_at(text, i) {
@@ -473,6 +552,7 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
                 buf.write_view(text[seg_start:i])
               }
               buf.write_string(original)
+              replaced_count = replaced_count + 1
               i = end_idx
               seg_start = end_idx
               continue
@@ -488,12 +568,18 @@ pub fn Vault::restore(self : Vault, text : String) -> String {
     i = i + 1
   }
   if seg_start == 0 {
-    return text
+    return (text, 0)
   }
   if seg_start < n {
     buf.write_view(text[seg_start:n])
   }
-  buf.to_string()
+  (buf.to_string(), replaced_count)
+}
+
+///|
+/// Restore all `{{MOONLEAK_...}}` placeholders in `text` back to their original values.
+pub fn Vault::restore(self : Vault, text : String) -> String {
+  self.restore_with_stats(text).0
 }
 
 ///|
@@ -570,6 +656,12 @@ pub fn Vault::to_json_string(self : Vault) -> String {
   }
   let root : Map[String, Json] = Map([])
   root.set("version", Json::string("1"))
+  if self.source_orig_digest.length() > 0 {
+    root.set("orig_digest", Json::string(self.source_orig_digest))
+  }
+  if self.source_view_digest.length() > 0 {
+    root.set("view_digest", Json::string(self.source_view_digest))
+  }
   root.set("entries", Json::array(items))
   Json::object(root).stringify(indent=2)
 }
@@ -628,7 +720,15 @@ pub fn Vault::from_json_string(json_str : String) -> Vault raise VaultError {
   }
   let vault = Vault::new(strategy=Placeholder)
   match parsed {
-    Object(root) =>
+    Object(root) => {
+      match root.get("orig_digest") {
+        Some(String(s)) => vault.source_orig_digest = s
+        _ => ()
+      }
+      match root.get("view_digest") {
+        Some(String(s)) => vault.source_view_digest = s
+        _ => ()
+      }
       match root.get("entries") {
         Some(Array(arr)) =>
           for item in arr {
@@ -681,6 +781,7 @@ pub fn Vault::from_json_string(json_str : String) -> Vault raise VaultError {
           }
         _ => raise InvalidVaultJson("missing `entries` array")
       }
+    }
     _ => raise InvalidVaultJson("root must be a JSON object")
   }
   vault

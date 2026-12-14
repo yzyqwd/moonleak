@@ -47,6 +47,8 @@ pub(all) struct LineTable {
   line_lens_utf8 : Array[Int32]
 }
 pub fn LineTable::build(String) -> Self
+pub fn LineTable::is_inside_crlf(Self, Int32, Encoding) -> Bool
+pub fn LineTable::is_interior_non_ascii_line(Self, Int32, Encoding) -> Bool
 pub fn LineTable::line_col_to_offset(Self, Int32, Int32, Encoding) -> Result[Int32, String]
 pub fn LineTable::line_count(Self) -> Int32
 pub fn LineTable::make_span(Self, Int32, Int32, Encoding) -> TextSpan
@@ -87,6 +89,7 @@ pub struct RedactionMap {
   syntax_mode : SyntaxMode
   orig_digest : String
   view_digest : String
+  vault_digest : String
   orig_lines : LineTable
   view_lines : LineTable
   segments : Array[MapSegment]
@@ -99,6 +102,7 @@ pub fn RedactionMap::locate_view_point(Self, Int32, Int32, encoding? : Encoding,
 pub fn RedactionMap::locate_view_span(Self, Int32, Int32, encoding? : Encoding, view_text? : String?) -> MapOutcome
 pub fn RedactionMap::replaced_count(Self) -> Int32
 pub fn RedactionMap::restore(Self, String, @vault.Vault) -> String
+pub fn RedactionMap::restore_checked(Self, String, @vault.Vault) -> Result[(String, Int32), String]
 pub fn RedactionMap::segment_count(Self) -> Int32
 pub fn RedactionMap::to_json_string(Self) -> String
 

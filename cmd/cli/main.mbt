@@ -674,6 +674,10 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     let (r, v) = engine.redact(content, file=label, strategy~)
     (r, v, None)
   }
+  vault.bind_snapshot_digests(
+    @sourcemap.document_digest(content),
+    @sourcemap.document_digest(redacted),
+  )
   match (map_path, rmap_opt) {
     (Some(mp), Some(rmap)) =>
       @fs.write_string_to_file(mp, rmap.to_json_string()) catch {
@@ -836,7 +840,7 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
     Some(res) => res
     None => @env.exit(2)
   }
-  let restored = match map_path {
+  let (restored, replaced_count, map_verified) = match map_path {
     Some(mp) => {
       let map_json = @fs.read_file_to_string(mp) catch {
         err => {
@@ -854,14 +858,70 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
           return
         }
       }
-      rmap.restore(redacted, vault)
+      match rmap.restore_checked(redacted, vault) {
+        Ok((txt, cnt)) => (txt, cnt, true)
+        Err(msg) => {
+          write_stderr_line(
+            "Error: restore rejected (" + msg + "). Vault file was NOT deleted.",
+          )
+          @env.exit(1)
+          return
+        }
+      }
     }
-    None => vault.restore(redacted)
-  }
-  if !write_output(output_path, restored, exact=true) {
-    @env.exit(2)
+    None => {
+      let (txt, cnt) = vault.restore_with_stats(redacted)
+      (txt, cnt, false)
+    }
   }
   let unrestored = @vault.find_unrestored_placeholders(restored)
+  // Guard 1: If 0 placeholders matched while unrestored placeholders remain (or vault is non-empty),
+  // refuse to treat restore as successful, refuse writing output, and NEVER delete vault.
+  if replaced_count == 0 && (unrestored.length() > 0 || vault.len() > 0) {
+    if unrestored.length() > 0 {
+      write_stderr_line(
+        "Error: wrong or incompatible vault — 0 placeholders restored and " +
+        unrestored.length().to_string() +
+        " MOONLEAK placeholder(s) remained unrecognized. Vault file was NOT deleted.",
+      )
+    } else {
+      write_stderr_line(
+        "Error: vault contains " +
+        vault.len().to_string() +
+        " entr(y/ies) but 0 placeholders matched in input. Refusing to succeed or delete vault.",
+      )
+    }
+    @env.exit(1)
+    return
+  }
+  // Guard 2: Without --map, if vault recorded snapshot digests and input matches the redacted
+  // snapshot, verify the restored output matches the recorded original digest.
+  let snapshot_matches_vault = vault.source_view_digest().length() > 0 &&
+    @sourcemap.document_digest(redacted) == vault.source_view_digest()
+  if !map_verified &&
+    snapshot_matches_vault &&
+    vault.source_orig_digest().length() > 0 &&
+    @sourcemap.document_digest(restored) != vault.source_orig_digest() {
+    write_stderr_line(
+      "Error: restored document digest does not match vault's recorded original digest. Vault file was NOT deleted.",
+    )
+    @env.exit(1)
+    return
+  }
+  // Guard 3: Without --map, refuse destructive --delete-vault unless the input matches the
+  // vault's recorded redacted snapshot (prevents colliding placeholder names like `KEY_1` from
+  // silently consuming and destroying a vault belonging to another document).
+  if delete_vault &&
+    !map_verified &&
+    vault.source_view_digest().length() > 0 &&
+    !snapshot_matches_vault {
+    write_stderr_line(
+      "Error: refusing --delete-vault because input does not match the vault's recorded redacted snapshot (possible wrong vault with colliding placeholder IDs). Pass --map <map.json> to verify vault binding or omit --delete-vault. Vault file was NOT deleted.",
+    )
+    @env.exit(1)
+    return
+  }
+  // Guard 4: Partial restoration with unrecognized MOONLEAK placeholders remaining
   if unrestored.length() > 0 {
     let list_buf = StringBuilder()
     for idx = 0; idx < unrestored.length(); idx = idx + 1 {
@@ -871,12 +931,17 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
       list_buf.write_string(unrestored[idx])
     }
     write_stderr_line(
-      "[moonleak] Warning: " +
+      "Error: " +
       unrestored.length().to_string() +
-      " unrecognized MOONLEAK placeholder(s) remained in output: " +
+      " unrecognized MOONLEAK placeholder(s) remained after restore: " +
       list_buf.to_string() +
-      ". Check for LLM formatting corruption.",
+      ". Vault file was NOT deleted.",
     )
+    @env.exit(1)
+    return
+  }
+  if !write_output(output_path, restored, exact=true) {
+    @env.exit(2)
   }
   if delete_vault {
     try {
