@@ -185,6 +185,8 @@ pub fn classify_span_against_seg(
   seg_end >= seg_start,
   proof_ensure: result => {
     (result == 0) == (!is_replaced && q_start >= seg_start && q_end <= seg_end) &&
+    (result == 1) == (is_replaced && q_start >= seg_start && q_end <= seg_end) &&
+    (result == 3) == (q_end <= seg_start || q_start >= seg_end) &&
     !(is_replaced && result == 0) &&
     result >= 0 &&
     result <= 3
@@ -365,7 +367,7 @@ pub fn zero_orig_syntax_quote_shift(
   proof_require: orig_p >= 0 &&
   orig_p <= 1000000000 &&
   view_p >= 0 &&
-  view_p <= 1000000000,
+  view_p <= 999999999,
   proof_ensure: result => result == view_p - orig_p + 1,
 } {
   replaced_segment_shift_delta(orig_p, orig_p, view_p, view_p + 1)
