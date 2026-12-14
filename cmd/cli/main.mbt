@@ -9,6 +9,8 @@ fn print_usage() -> Unit {
     #|  moonleak redact [file|-] [options]  Redact secrets/PII (file or stdin)
     #|  moonleak restore [file|-] --vault <vault.json> [options]
     #|                                      Restore placeholders (file or stdin)
+    #|  moonleak locate --map <map.json> [options]
+    #|                                      Map diagnostic coordinates bidirectionally
     #|  moonleak rules [options]            List active detection rules
     #|  moonleak demo                       Run built-in scan & reversible redaction demo
     #|  moonleak version                    Show version
@@ -23,6 +25,14 @@ fn print_usage() -> Unit {
     #|  --delete-vault                      Delete the Vault file after successful restore
     #|  --strategy <placeholder|mask|partial>
     #|                                      Redaction strategy (default: placeholder)
+    #|  --syntax <plain|json|yaml|auto>     Syntax-preserving mode for redact (default: plain)
+    #|  --map <path.json>                   Save/load bidirectional RedactionMap JSON
+    #|  --line <N> --col <N>                1-based start line/col for `locate`
+    #|  --end-line <N> --end-col <N>        1-based end line/col for `locate`
+    #|  --offset <N> [--end-offset <N>]     0-based offset span for `locate`
+    #|  --encoding <utf16|utf8>             Coordinate unit for `locate` (default: utf16)
+    #|  --view <file> / --orig <file>       Snapshot file for digest & char-boundary check
+    #|  --reverse                           Map original -> redacted view in `locate`
     #|  --pii                               Enable PII rules (email, phone, ID, IPv4)
     #|  --no-decode                         Disable Base64 / URL nested secret decoding
     #|  --no-ac                             Disable Aho-Corasick prefilter (benchmark ablation)
@@ -51,6 +61,36 @@ fn parse_strategy(s : String) -> @vault.RedactStrategy? {
     "partial" => Some(Partial)
     _ => None
   }
+}
+
+///|
+fn parse_syntax_mode(s : String) -> @sourcemap.SyntaxMode? {
+  @sourcemap.SyntaxMode::from_str(s)
+}
+
+///|
+fn parse_encoding(s : String) -> @sourcemap.Encoding? {
+  @sourcemap.Encoding::from_str(s)
+}
+
+///|
+fn parse_cli_nonneg_int(s : String) -> Int32? {
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc = 0
+  for i = 0; i < s.length(); i = i + 1 {
+    let cu = s.code_unit_at(i).to_int()
+    if cu < 0x30 || cu > 0x39 {
+      return None
+    }
+    let digit = cu - 0x30
+    if acc > (2147483647 - digit) / 10 {
+      return None
+    }
+    acc = acc * 10 + digit
+  }
+  Some(acc)
 }
 
 ///|
@@ -527,8 +567,10 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
   let mut output_path : String? = None
   let mut vault_path : String? = None
   let mut vault_key_env : String? = None
+  let mut map_path : String? = None
   let mut rules_path : String? = None
   let mut strategy : @vault.RedactStrategy = Placeholder
+  let mut syntax_mode : @sourcemap.SyntaxMode = Plain
   let mut include_pii = false
   let mut decode_nested = true
   let mut strict_verify = false
@@ -544,6 +586,9 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     } else if a == "--vault-key-env" {
       vault_key_env = Some(require_option_value(args, i, a))
       i = i + 2
+    } else if a == "--map" {
+      map_path = Some(require_option_value(args, i, a))
+      i = i + 2
     } else if a == "--rules" {
       rules_path = Some(require_option_value(args, i, a))
       i = i + 2
@@ -553,6 +598,20 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
         Some(s) => strategy = s
         None => {
           write_stderr_line("Error: unknown strategy `" + v + "`")
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--syntax" {
+      let v = require_option_value(args, i, a)
+      match parse_syntax_mode(v) {
+        Some(m) => syntax_mode = m
+        None => {
+          write_stderr_line(
+            "Error: unknown syntax mode `" +
+            v +
+            "` (expected plain, json, yaml, or auto)",
+          )
           @env.exit(2)
         }
       }
@@ -595,7 +654,31 @@ fn run_redact_cmd(args : Array[String]) -> Unit {
     Some(e) => e
     None => @env.exit(2)
   }
-  let (redacted, vault) = engine.redact(content, file=label, strategy~)
+  let (redacted, vault, rmap_opt) = if map_path is Some(_) ||
+    syntax_mode != Plain {
+    let (r, v, m) = engine.redact_with_map(
+      content,
+      file=label,
+      strategy~,
+      syntax=syntax_mode,
+    )
+    (r, v, Some(m))
+  } else {
+    let (r, v) = engine.redact(content, file=label, strategy~)
+    (r, v, None)
+  }
+  match (map_path, rmap_opt) {
+    (Some(mp), Some(rmap)) =>
+      @fs.write_string_to_file(mp, rmap.to_json_string()) catch {
+        err => {
+          write_stderr_line(
+            "Error writing source map `" + mp + "`: " + io_err_msg(err),
+          )
+          @env.exit(2)
+        }
+      }
+    _ => ()
+  }
   match vault_path {
     Some(vp) => {
       let plain_json = vault.to_json_string()
@@ -654,6 +737,7 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
   let mut output_path : String? = None
   let mut vault_path : String? = None
   let mut vault_key_env : String? = None
+  let mut map_path : String? = None
   let mut delete_vault = false
   let mut i = 0
   while i < args.length() {
@@ -666,6 +750,9 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
       i = i + 2
     } else if a == "--vault-key-env" {
       vault_key_env = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--map" {
+      map_path = Some(require_option_value(args, i, a))
       i = i + 2
     } else if a == "--delete-vault" {
       delete_vault = true
@@ -742,7 +829,28 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
     Some(res) => res
     None => @env.exit(2)
   }
-  let restored = vault.restore(redacted)
+  let restored = match map_path {
+    Some(mp) => {
+      let map_json = @fs.read_file_to_string(mp) catch {
+        err => {
+          write_stderr_line(
+            "Error reading source map `" + mp + "`: " + io_err_msg(err),
+          )
+          @env.exit(2)
+          ""
+        }
+      }
+      let rmap = @sourcemap.RedactionMap::from_json_string(map_json) catch {
+        err => {
+          write_stderr_line(err.message())
+          @env.exit(2)
+          return
+        }
+      }
+      rmap.restore(redacted, vault)
+    }
+    None => vault.restore(redacted)
+  }
   if !write_output(output_path, restored, exact=true) {
     @env.exit(2)
   }
@@ -775,6 +883,358 @@ fn run_restore_cmd(args : Array[String]) -> Unit {
         @env.exit(2)
       }
     }
+  }
+}
+
+///|
+fn format_span_text(sp : @sourcemap.TextSpan) -> String {
+  "line " +
+  sp.start_line.to_string() +
+  ":" +
+  sp.start_column.to_string() +
+  " .. " +
+  sp.end_line.to_string() +
+  ":" +
+  sp.end_column.to_string() +
+  " (offset [" +
+  sp.start_offset.to_string() +
+  ", " +
+  sp.end_offset.to_string() +
+  "), " +
+  sp.encoding.as_str() +
+  ")"
+}
+
+///|
+fn format_map_outcome_text(
+  outcome : @sourcemap.MapOutcome,
+  reverse : Bool,
+) -> String {
+  let target_label = if reverse { "view" } else { "original" }
+  match outcome {
+    Exact(sp) => "EXACT (" + target_label + "): " + format_span_text(sp)
+    InsideRedacted(
+      segment_index~,
+      rule_id~,
+      placeholder~,
+      orig_span~,
+      view_span~,
+    ) =>
+      "REJECTED [inside_redacted]: segment #" +
+      segment_index.to_string() +
+      " rule=" +
+      rule_id +
+      " placeholder=" +
+      placeholder +
+      "\n  orig_span: " +
+      format_span_text(orig_span) +
+      "\n  view_span: " +
+      format_span_text(view_span)
+    SpansRedacted(segment_indices~, bounding_orig_span~, bounding_view_span~) => {
+      let idx_buf = StringBuilder()
+      for k = 0; k < segment_indices.length(); k = k + 1 {
+        if k > 0 {
+          idx_buf.write_string(",")
+        }
+        idx_buf.write_string(segment_indices[k].to_string())
+      }
+      "REJECTED [spans_redacted]: segments=[" +
+      idx_buf.to_string() +
+      "]\n  bounding_orig_span: " +
+      format_span_text(bounding_orig_span) +
+      "\n  bounding_view_span: " +
+      format_span_text(bounding_view_span)
+    }
+    InvalidBoundary(reason) => "REJECTED [invalid_boundary]: " + reason
+    OutOfBounds(reason) => "REJECTED [out_of_bounds]: " + reason
+    VersionMismatch(expected~, actual~) =>
+      "REJECTED [version_mismatch]: expected digest " +
+      expected +
+      ", got " +
+      actual
+  }
+}
+
+///|
+fn run_locate_cmd(args : Array[String]) -> Unit {
+  let mut map_path : String? = None
+  let mut output_path : String? = None
+  let mut view_path : String? = None
+  let mut orig_path : String? = None
+  let mut start_line : Int32? = None
+  let mut start_col : Int32? = None
+  let mut end_line : Int32? = None
+  let mut end_col : Int32? = None
+  let mut start_offset : Int32? = None
+  let mut end_offset : Int32? = None
+  let mut encoding : @sourcemap.Encoding = Utf16
+  let mut reverse = false
+  let mut format_json = false
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
+    if a == "--map" {
+      map_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--output" {
+      output_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--view" {
+      view_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--orig" {
+      orig_path = Some(require_option_value(args, i, a))
+      i = i + 2
+    } else if a == "--line" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => start_line = Some(n)
+        None => {
+          write_stderr_line("Error: invalid integer for `--line`: `" + v + "`")
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--col" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => start_col = Some(n)
+        None => {
+          write_stderr_line("Error: invalid integer for `--col`: `" + v + "`")
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--end-line" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => end_line = Some(n)
+        None => {
+          write_stderr_line(
+            "Error: invalid integer for `--end-line`: `" + v + "`",
+          )
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--end-col" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => end_col = Some(n)
+        None => {
+          write_stderr_line(
+            "Error: invalid integer for `--end-col`: `" + v + "`",
+          )
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--offset" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => start_offset = Some(n)
+        None => {
+          write_stderr_line(
+            "Error: invalid integer for `--offset`: `" + v + "`",
+          )
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--end-offset" {
+      let v = require_option_value(args, i, a)
+      match parse_cli_nonneg_int(v) {
+        Some(n) => end_offset = Some(n)
+        None => {
+          write_stderr_line(
+            "Error: invalid integer for `--end-offset`: `" + v + "`",
+          )
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--encoding" {
+      let v = require_option_value(args, i, a)
+      match parse_encoding(v) {
+        Some(e) => encoding = e
+        None => {
+          write_stderr_line(
+            "Error: unknown encoding `" + v + "` (expected utf16 or utf8)",
+          )
+          @env.exit(2)
+        }
+      }
+      i = i + 2
+    } else if a == "--format" {
+      let v = require_option_value(args, i, a)
+      if v == "json" || v == "JSON" {
+        format_json = true
+      } else if v == "text" || v == "TEXT" {
+        format_json = false
+      } else {
+        write_stderr_line(
+          "Error: unknown format `" +
+          v +
+          "` for `locate` (expected text or json)",
+        )
+        @env.exit(2)
+      }
+      i = i + 2
+    } else if a == "--reverse" {
+      reverse = true
+      i = i + 1
+    } else if a == "--help" || a == "-h" {
+      print_usage()
+      return
+    } else {
+      write_stderr_line("Error: unknown argument for `locate`: `" + a + "`")
+      @env.exit(2)
+    }
+  }
+  let mp = match map_path {
+    Some(p) => p
+    None => {
+      write_stderr_line("Missing required --map <map.json>")
+      @env.exit(2)
+      ""
+    }
+  }
+  let map_json = @fs.read_file_to_string(mp) catch {
+    err => {
+      write_stderr_line(
+        "Error reading source map `" + mp + "`: " + io_err_msg(err),
+      )
+      @env.exit(2)
+      ""
+    }
+  }
+  let rmap = @sourcemap.RedactionMap::from_json_string(map_json) catch {
+    err => {
+      write_stderr_line(err.message())
+      @env.exit(2)
+      return
+    }
+  }
+  let snapshot_text : String? = if reverse {
+    match orig_path {
+      Some(p) => {
+        let s = @fs.read_file_to_string(p) catch {
+          err => {
+            write_stderr_line(
+              "Error reading --orig `" + p + "`: " + io_err_msg(err),
+            )
+            @env.exit(2)
+            ""
+          }
+        }
+        Some(s)
+      }
+      None => None
+    }
+  } else {
+    match view_path {
+      Some(p) => {
+        let s = @fs.read_file_to_string(p) catch {
+          err => {
+            write_stderr_line(
+              "Error reading --view `" + p + "`: " + io_err_msg(err),
+            )
+            @env.exit(2)
+            ""
+          }
+        }
+        Some(s)
+      }
+      None => None
+    }
+  }
+  let has_offset = start_offset is Some(_) || end_offset is Some(_)
+  let has_linecol = start_line is Some(_) ||
+    start_col is Some(_) ||
+    end_line is Some(_) ||
+    end_col is Some(_)
+  if has_offset && has_linecol {
+    write_stderr_line(
+      "Error: cannot combine --offset/--end-offset with --line/--col",
+    )
+    @env.exit(2)
+  }
+  let outcome : @sourcemap.MapOutcome = if has_offset {
+    let s_off = match start_offset {
+      Some(v) => v
+      None => {
+        write_stderr_line("Error: --end-offset requires --offset")
+        @env.exit(2)
+        0
+      }
+    }
+    let e_off = match end_offset {
+      Some(v) => v
+      None => s_off
+    }
+    if reverse {
+      rmap.locate_orig_span(s_off, e_off, encoding~, orig_text=snapshot_text)
+    } else {
+      rmap.locate_view_span(s_off, e_off, encoding~, view_text=snapshot_text)
+    }
+  } else {
+    let sl = match start_line {
+      Some(v) => v
+      None => {
+        write_stderr_line(
+          "Error: `locate` requires either --line <N> --col <N> or --offset <N>",
+        )
+        @env.exit(2)
+        1
+      }
+    }
+    let sc = match start_col {
+      Some(v) => v
+      None => {
+        write_stderr_line("Error: --line requires --col")
+        @env.exit(2)
+        1
+      }
+    }
+    let el = match end_line {
+      Some(v) => v
+      None => sl
+    }
+    let ec = match end_col {
+      Some(v) => v
+      None => sc
+    }
+    if reverse {
+      rmap.locate_orig_line_col(
+        sl,
+        sc,
+        el,
+        ec,
+        encoding~,
+        orig_text=snapshot_text,
+      )
+    } else {
+      rmap.locate_view_line_col(
+        sl,
+        sc,
+        el,
+        ec,
+        encoding~,
+        view_text=snapshot_text,
+      )
+    }
+  }
+  let rendered = if format_json {
+    outcome.to_json().stringify(indent=2)
+  } else {
+    format_map_outcome_text(outcome, reverse)
+  }
+  if !write_output(output_path, rendered) {
+    @env.exit(2)
+  }
+  match outcome {
+    Exact(_) => ()
+    _ => @env.exit(1)
   }
 }
 
@@ -841,6 +1301,7 @@ fn main {
     "diff" => run_diff_cmd(rest)
     "redact" => run_redact_cmd(rest)
     "restore" => run_restore_cmd(rest)
+    "locate" => run_locate_cmd(rest)
     "rules" => run_rules_cmd(rest)
     "demo" => run_demo()
     "version" | "--version" | "-v" => println("moonleak " + @moonleak.version())

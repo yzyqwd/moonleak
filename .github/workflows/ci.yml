@@ -29,13 +29,25 @@ jobs:
         run: moon fmt --check
 
       - name: Type check
-        run: moon check
+        run: moon check --deny-warn
 
       - name: Run unit tests (wasm-gc)
         run: moon test --target wasm-gc
 
       - name: Run unit tests (native)
         run: moon test --target native
+
+      - name: Formal verification (moon prove + Z3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq z3
+          moon prove src/sourcemap/core
+
+      - name: Build native release CLI & run external-parser verification
+        run: |
+          moon build --target native --release cmd/cli
+          python3 -m pip install --quiet pyyaml
+          python3 tests/sourcemap_eval/eval_sourcemap.py _build/native/release/build/cmd/cli/cli
 
       - name: Build release Wasm-GC Playground core
         run: moon build --target wasm-gc --release cmd/wasm

@@ -1,0 +1,39 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/sourcemap/core"
+
+// Values
+pub const CLASS_DISJOINT : Int32 = 3
+
+pub const CLASS_EXACT : Int32 = 0
+
+pub const CLASS_INSIDE_REDACTED : Int32 = 1
+
+pub const CLASS_SPANS_BOUNDARY : Int32 = 2
+
+pub fn adjacent_unchanged_consistent(Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn classify_point_against_seg(Int32, Int32, Int32, Bool) -> Int32
+
+pub fn classify_span_against_seg(Int32, Int32, Int32, Int32, Bool) -> Int32
+
+pub fn map_orig_point_in_unchanged(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn map_view_point_in_unchanged(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn mapped_distance_unchanged(Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn mapped_unchanged_span_len(Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn replaced_segment_shift_delta(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn roundtrip_orig_point(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn roundtrip_view_point(Int32, Int32, Int32, Int32, Int32) -> Int32
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

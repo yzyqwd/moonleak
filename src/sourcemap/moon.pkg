@@ -1,0 +1,8 @@
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/x/crypto",
+  "yzyqwd/moonleak/src/rules",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/sourcemap/core",
+  "yzyqwd/moonleak/src/vault",
+}

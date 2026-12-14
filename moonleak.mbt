@@ -116,6 +116,29 @@ pub fn Engine::redact_with_vault(
 }
 
 ///|
+/// Scan `text` and perform syntax-preserving redaction while building a
+/// bidirectional `RedactionMap` (UTF-8 / UTF-16 / 1-based line:col coordinate
+/// mapping for diagnostic traceability).
+pub fn Engine::redact_with_map(
+  self : Engine,
+  text : String,
+  file~ : String = "<memory>",
+  strategy~ : @vault.RedactStrategy = Placeholder,
+  syntax~ : @sourcemap.SyntaxMode = Plain,
+) -> (String, @vault.Vault, @sourcemap.RedactionMap) {
+  let findings = self.scanner.scan(text, file~)
+  let vault = @vault.Vault::new(strategy~)
+  let (redacted, map) = @sourcemap.redact_with_map(
+    text,
+    findings,
+    vault,
+    syntax~,
+    file~,
+  )
+  (redacted, vault, map)
+}
+
+///|
 /// Format findings into Text, JSON, or OASIS SARIF 2.1.0.
 pub fn Engine::report(
   self : Engine,

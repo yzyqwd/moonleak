@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn collect_reserved_placeholders(String) -> (Map[String, Bool], Array[(Int32, Int32)])
+
 pub fn find_unrestored_placeholders(String) -> Array[String]
 
 pub fn partial_mask(String) -> String
@@ -48,6 +50,7 @@ pub fn StreamRestorer::restored_count(Self) -> Int32
 pub struct Vault {
   // private fields
 }
+pub fn Vault::allocate_for_finding(Self, @scanner.Finding, Map[String, Bool]) -> String
 pub fn Vault::entries(Self) -> Array[VaultEntry]
 pub fn Vault::from_json_string(String) -> Self raise VaultError
 pub fn Vault::is_empty(Self) -> Bool

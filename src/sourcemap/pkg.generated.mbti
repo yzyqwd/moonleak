@@ -1,0 +1,134 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moonleak/src/sourcemap"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "yzyqwd/moonleak/src/scanner",
+  "yzyqwd/moonleak/src/vault",
+}
+
+// Values
+pub fn document_digest(String) -> String
+
+pub fn redact_with_map(String, Array[@scanner.Finding], @vault.Vault, syntax? : SyntaxMode, file? : String) -> (String, RedactionMap)
+
+pub fn resolve_syntax_mode(SyntaxMode, String, String) -> SyntaxMode
+
+pub fn utf16_offset_to_utf8(String, Int32) -> Result[Int32, String]
+
+pub fn utf8_offset_to_utf16(String, Int32) -> Result[Int32, String]
+
+pub fn validate_char_boundary(String, Int32, Encoding) -> Result[Unit, String]
+
+// Errors
+#derive(@debug.Debug)
+pub suberror SourceMapError {
+  InvalidMapJson(String)
+}
+pub fn SourceMapError::message(Self) -> String
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Encoding {
+  Utf16
+  Utf8
+}
+pub fn Encoding::as_str(Self) -> String
+pub fn Encoding::from_str(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LineTable {
+  utf16_len : Int32
+  utf8_len : Int32
+  line_starts_utf16 : Array[Int32]
+  line_starts_utf8 : Array[Int32]
+  line_lens_utf16 : Array[Int32]
+  line_lens_utf8 : Array[Int32]
+}
+pub fn LineTable::build(String) -> Self
+pub fn LineTable::line_col_to_offset(Self, Int32, Int32, Encoding) -> Result[Int32, String]
+pub fn LineTable::line_count(Self) -> Int32
+pub fn LineTable::make_span(Self, Int32, Int32, Encoding) -> TextSpan
+pub fn LineTable::offset_to_line_col(Self, Int32, Encoding) -> (Int32, Int32)
+pub fn LineTable::total_len(Self, Encoding) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MapOutcome {
+  Exact(TextSpan)
+  InsideRedacted(segment_index~ : Int32, rule_id~ : String, placeholder~ : String, orig_span~ : TextSpan, view_span~ : TextSpan)
+  SpansRedacted(segment_indices~ : Array[Int32], bounding_orig_span~ : TextSpan, bounding_view_span~ : TextSpan)
+  InvalidBoundary(String)
+  OutOfBounds(String)
+  VersionMismatch(expected~ : String, actual~ : String)
+}
+pub fn MapOutcome::to_json(Self) -> @json.Json
+pub fn MapOutcome::to_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MapSegment {
+  kind : SegmentKind
+  orig_utf16_start : Int32
+  orig_utf16_end : Int32
+  view_utf16_start : Int32
+  view_utf16_end : Int32
+  orig_utf8_start : Int32
+  orig_utf8_end : Int32
+  view_utf8_start : Int32
+  view_utf8_end : Int32
+  rule_id : String
+  placeholder : String
+  syntax_wrapped : Bool
+}
+
+pub struct RedactionMap {
+  version : String
+  file : String
+  syntax_mode : SyntaxMode
+  orig_digest : String
+  view_digest : String
+  orig_lines : LineTable
+  view_lines : LineTable
+  segments : Array[MapSegment]
+}
+pub fn RedactionMap::from_json_string(String) -> Self raise SourceMapError
+pub fn RedactionMap::locate_orig_line_col(Self, Int32, Int32, Int32, Int32, encoding? : Encoding, orig_text? : String?) -> MapOutcome
+pub fn RedactionMap::locate_orig_span(Self, Int32, Int32, encoding? : Encoding, orig_text? : String?) -> MapOutcome
+pub fn RedactionMap::locate_view_line_col(Self, Int32, Int32, Int32, Int32, encoding? : Encoding, view_text? : String?) -> MapOutcome
+pub fn RedactionMap::locate_view_point(Self, Int32, Int32, encoding? : Encoding, view_text? : String?) -> MapOutcome
+pub fn RedactionMap::locate_view_span(Self, Int32, Int32, encoding? : Encoding, view_text? : String?) -> MapOutcome
+pub fn RedactionMap::replaced_count(Self) -> Int32
+pub fn RedactionMap::restore(Self, String, @vault.Vault) -> String
+pub fn RedactionMap::segment_count(Self) -> Int32
+pub fn RedactionMap::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SegmentKind {
+  Unchanged
+  Replaced
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SyntaxMode {
+  Plain
+  Json
+  Yaml
+  Auto
+}
+pub fn SyntaxMode::as_str(Self) -> String
+pub fn SyntaxMode::from_str(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextSpan {
+  start_offset : Int32
+  end_offset : Int32
+  start_line : Int32
+  start_column : Int32
+  end_line : Int32
+  end_column : Int32
+  encoding : Encoding
+}
+
+// Type aliases
+
+// Traits

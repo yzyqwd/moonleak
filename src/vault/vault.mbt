@@ -391,6 +391,26 @@ fn sort_by_start(findings : Array[@scanner.Finding]) -> Array[@scanner.Finding] 
 }
 
 ///|
+/// Public wrapper exposing pre-existing placeholder spans for syntax-aware
+/// redaction & source-map builders.
+pub fn collect_reserved_placeholders(
+  text : String,
+) -> (Map[String, Bool], Array[(Int32, Int32)]) {
+  collect_existing_tokens(text)
+}
+
+///|
+/// Allocate (or reuse) a replacement token for `finding` under this vault's policy
+/// while avoiding any pre-existing placeholder collisions in `reserved_tokens`.
+pub fn Vault::allocate_for_finding(
+  self : Vault,
+  finding : @scanner.Finding,
+  reserved_tokens : Map[String, Bool],
+) -> String {
+  self.allocate_replacement(finding, reserved_tokens)
+}
+
+///|
 /// Redact all `findings` in `text`, recording mappings in `self` for reversible restore.
 pub fn Vault::redact(
   self : Vault,
