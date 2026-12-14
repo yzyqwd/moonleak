@@ -20,9 +20,6 @@ jobs:
           - os: ubuntu-latest
             target: linux-x64
             ext: ""
-          - os: macos-latest
-            target: macos-arm64
-            ext: ""
           - os: windows-latest
             target: windows-x64
             ext: ".exe"
@@ -120,3 +117,37 @@ jobs:
             --repo "${GH_REPO}" \
             --title "MoonLeak ${GITHUB_REF_NAME}" \
             --generate-notes
+
+  build-macos-optional:
+    name: Build & Attach Native CLI (macos-arm64)
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-14
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Test & build macOS native CLI
+        run: |
+          moon update
+          moon test --target native
+          moon build --target native --release cmd/cli
+          mkdir -p dist
+          cp _build/native/release/build/cmd/cli/cli.exe dist/moonleak-macos-arm64
+          chmod +x dist/moonleak-macos-arm64
+          (cd dist && shasum -a 256 moonleak-macos-arm64 > moonleak-macos-arm64.sha256)
+
+      - name: Attach macOS asset to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" dist/moonleak-macos-arm64 dist/moonleak-macos-arm64.sha256 \
+            --repo "${GH_REPO}" \
+            --clobber
