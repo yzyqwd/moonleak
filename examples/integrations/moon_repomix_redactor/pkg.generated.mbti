@@ -1,0 +1,13 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yzyqwd/moon_repomix_redactor_proto"
+
+// Values
+
+// Errors
+
+// Types and methods
+type RepoFile
+
+// Type aliases
+
+// Traits

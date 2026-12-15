@@ -1,0 +1,8 @@
+import {
+  "Delthin/moon_repomix/security",
+  "yzyqwd/moonleak",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")

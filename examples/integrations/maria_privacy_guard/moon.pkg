@@ -1,0 +1,7 @@
+import {
+  "yzyqwd/moonleak",
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")
