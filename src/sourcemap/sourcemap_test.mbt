@@ -725,3 +725,129 @@ test "sourcemap R1/R3/R4/R5 regressions: wrong vault, multiline YAML, missing sn
   let (el, ec) = bare_cr_lt.offset_to_line_col(4, @sourcemap.Utf16)
   assert_eq(bare_cr_lt.line_col_to_offset(el, ec, @sourcemap.Utf16), Ok(4))
 }
+
+///|
+test "shared vault deferred batch restore_checked verifies all files after later additions while rejecting wrong or incomplete vaults" {
+  let oai = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let oai_other = "sk-proj-" + "1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1Uv2Wx3Y"
+  let gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
+  let aws = "AK" + "IA" + "4X9K2M7Q8V3N6P5R"
+  let scanner = @scanner.Scanner::default()
+  let shared_vault = @vault.Vault::new()
+
+  let doc_a = "openai_key: " + oai + "\nretries: 3\n"
+  let doc_b = "github_token: " + gh + "\nbackup_key: " + oai + "\n"
+  let doc_c = "service: public-api\nport: 8080\n"
+  let doc_d = "aws_key: " + aws + "\n"
+
+  // Redact all 4 files into the SAME shared vault BEFORE restoring any of them
+  let (view_a, map_a) = @sourcemap.redact_with_map(
+    doc_a,
+    scanner.scan(doc_a, file="a.yaml"),
+    shared_vault,
+    syntax=@sourcemap.Yaml,
+    file="a.yaml",
+  )
+  let (view_b, map_b) = @sourcemap.redact_with_map(
+    doc_b,
+    scanner.scan(doc_b, file="b.yaml"),
+    shared_vault,
+    syntax=@sourcemap.Yaml,
+    file="b.yaml",
+  )
+  let (view_c, map_c) = @sourcemap.redact_with_map(
+    doc_c,
+    scanner.scan(doc_c, file="c.yaml"),
+    shared_vault,
+    syntax=@sourcemap.Yaml,
+    file="c.yaml",
+  )
+  let (view_d, map_d) = @sourcemap.redact_with_map(
+    doc_d,
+    scanner.scan(doc_d, file="d.yaml"),
+    shared_vault,
+    syntax=@sourcemap.Yaml,
+    file="d.yaml",
+  )
+  assert_eq(shared_vault.len(), 3)
+
+  // Deferred restore AFTER batch completion: all 4 maps MUST achieve ExactSnapshotVerified
+  let batch : Array[(String, String, @sourcemap.RedactionMap)] = [
+    (doc_a, view_a, map_a),
+    (doc_b, view_b, map_b),
+    (doc_c, view_c, map_c),
+    (doc_d, view_d, map_d),
+  ]
+  for item in batch {
+    let (orig, view, rmap) = item
+    match rmap.restore_checked(view, shared_vault) {
+      Ok((restored, _, @sourcemap.ExactSnapshotVerified)) =>
+        assert_eq(restored, orig)
+      Ok(_) =>
+        fail("expected ExactSnapshotVerified for deferred shared vault restore")
+      Err(msg) => fail("deferred restore_checked failed: " + msg)
+    }
+  }
+
+  // JSON round-trip of early map_a still verifies against final expanded shared_vault (and leaks 0 secrets)
+  let map_a_json = map_a.to_json_string()
+  assert_false(map_a_json.contains(oai))
+  let map_a_rt = @sourcemap.RedactionMap::from_json_string(map_a_json)
+  match map_a_rt.restore_checked(view_a, shared_vault) {
+    Ok((restored, _, @sourcemap.ExactSnapshotVerified)) =>
+      assert_eq(restored, doc_a)
+    Ok(_) => fail("expected ExactSnapshotVerified after map JSON round-trip")
+    Err(msg) => fail("JSON round-trip deferred restore failed: " + msg)
+  }
+
+  // Deferred AI-edited restore with final expanded shared_vault -> EditedBestEffort
+  let edited_a = view_a.replace_all(old="retries: 3", new="retries: 5")
+  match map_a.restore_checked(edited_a, shared_vault) {
+    Ok((restored, cnt, @sourcemap.EditedBestEffort)) => {
+      assert_true(restored.contains(oai))
+      assert_true(restored.contains("retries: 5"))
+      assert_eq(cnt, 1)
+    }
+    Ok(_) => fail("expected EditedBestEffort for AI-edited view")
+    Err(msg) => fail("expected EditedBestEffort, got Err: " + msg)
+  }
+
+  // Wrong vault with colliding `{{MOONLEAK_OPENAI_API_KEY_1}}` + extra entries MUST still be rejected
+  let wrong_vault = @vault.Vault::new()
+  let wrong_doc = "openai_key: " + oai_other + "\naws_key: " + aws + "\n"
+  let _ = @sourcemap.redact_with_map(
+    wrong_doc,
+    scanner.scan(wrong_doc, file="wrong.yaml"),
+    wrong_vault,
+    syntax=@sourcemap.Yaml,
+    file="wrong.yaml",
+  )
+  match map_a.restore_checked(view_a, wrong_vault) {
+    Err(msg) => assert_true(msg.contains("fingerprint mismatch"))
+    Ok(_) => fail("expected wrong_vault to be rejected on exact view_a")
+  }
+  match map_a.restore_checked(edited_a, wrong_vault) {
+    Err(msg) => assert_true(msg.contains("fingerprint mismatch"))
+    Ok(_) => fail("expected wrong_vault to be rejected on edited_a")
+  }
+
+  // Incomplete vault (missing GitHub PAT needed by map_b) MUST be rejected
+  let partial_vault = @vault.Vault::new()
+  let _ = @sourcemap.redact_with_map(
+    doc_a,
+    scanner.scan(doc_a, file="a.yaml"),
+    partial_vault,
+    syntax=@sourcemap.Yaml,
+    file="a.yaml",
+  )
+  match map_b.restore_checked(view_b, partial_vault) {
+    Err(msg) => assert_true(msg.contains("missing entries"))
+    Ok(_) => fail("expected partial_vault missing entries to be rejected")
+  }
+
+  // Empty vault MUST be rejected for any map with placeholders
+  match map_a.restore_checked(view_a, @vault.Vault::new()) {
+    Err(msg) => assert_true(msg.contains("missing entries"))
+    Ok(_) => fail("expected empty vault to be rejected for map_a")
+  }
+}

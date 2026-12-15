@@ -1,8 +1,10 @@
 import {
-  "Delthin/moon_repomix/security",
+  "Delthin/moon_repomix" @repomix,
   "yzyqwd/moonleak",
+  "moonbitlang/async/fs" @afs,
   "moonbitlang/core/env",
-  "moonbitlang/x/fs",
 }
+
+supported_targets = "native"
 
 pkgtype(kind: "executable")

@@ -158,6 +158,10 @@ pub fn redact_with_map(
       })
     }
     let digest = document_digest(text)
+    let empty_vault_digest = match vault.fingerprint_for([]) {
+      Some(d) => d
+      None => ""
+    }
     return (
       text,
       {
@@ -166,7 +170,7 @@ pub fn redact_with_map(
         syntax_mode: resolved_syntax,
         orig_digest: digest,
         view_digest: digest,
-        vault_digest: vault.fingerprint(),
+        vault_digest: empty_vault_digest,
         orig_lines,
         view_lines: orig_lines,
         segments,
@@ -486,18 +490,41 @@ pub fn redact_with_map(
   }
 
   let view_text = out.to_string()
+  let used_placeholders = collect_vault_placeholders(segments)
+  let scoped_vault_digest = match vault.fingerprint_for(used_placeholders) {
+    Some(d) => d
+    None => vault.fingerprint()
+  }
   let map : RedactionMap = {
     version: "1",
     file,
     syntax_mode: resolved_syntax,
     orig_digest: document_digest(text),
     view_digest: document_digest(view_text),
-    vault_digest: vault.fingerprint(),
+    vault_digest: scoped_vault_digest,
     orig_lines: LineTable::build(text),
     view_lines: LineTable::build(view_text),
     segments,
   }
   (view_text, map)
+}
+
+///|
+fn collect_vault_placeholders(segments : Array[MapSegment]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  for seg in segments {
+    if seg.kind == Replaced &&
+      seg.rule_id != "syntax-quote" &&
+      seg.placeholder.has_prefix("{{MOONLEAK_") {
+      if !seen.contains(seg.placeholder) {
+        seen.set(seg.placeholder, true)
+        out.push(seg.placeholder)
+      }
+    }
+  }
+  out.sort()
+  out
 }
 
 ///|
@@ -1093,10 +1120,20 @@ pub fn RedactionMap::restore_checked(
   view_text : String,
   vault : @vault.Vault,
 ) -> Result[(String, Int32, RestoreVerification), String] {
-  if self.vault_digest.length() > 0 && vault.fingerprint() != self.vault_digest {
-    return Err(
-      "vault fingerprint mismatch: provided vault does not match this source map",
-    )
+  if self.vault_digest.length() > 0 {
+    let used_placeholders = collect_vault_placeholders(self.segments)
+    match vault.fingerprint_for(used_placeholders) {
+      Some(actual) =>
+        if actual != self.vault_digest {
+          return Err(
+            "vault fingerprint mismatch: provided vault does not match this source map",
+          )
+        }
+      None =>
+        return Err(
+          "vault fingerprint mismatch: provided vault is missing entries required by this source map",
+        )
+    }
   }
   if document_digest(view_text) != self.view_digest {
     let (restored, cnt) = vault.restore_with_stats(view_text)

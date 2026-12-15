@@ -171,6 +171,47 @@ pub fn Vault::fingerprint(self : Vault) -> String {
 }
 
 ///|
+/// Compute a deterministic SHA-256 fingerprint over ONLY the requested `placeholders`
+/// subset (deduplicated and sorted). Returns `None` if any requested placeholder does
+/// not exist in this vault.
+///
+/// This allows a multi-file shared session `Vault` to accumulate new entries from later
+/// files without invalidating earlier `RedactionMap`s, while still cryptographically
+/// rejecting wrong vaults whose colliding placeholder names map to different secrets.
+/// When `placeholders` equals the full entry set of a single-file vault, this produces
+/// the exact same digest as `Vault::fingerprint()`.
+pub fn Vault::fingerprint_for(
+  self : Vault,
+  placeholders : Array[String],
+) -> String? {
+  if placeholders.length() == 0 {
+    return Some(vault_sha256_hex(""))
+  }
+  let unique : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  for ph in placeholders {
+    if !seen.contains(ph) {
+      seen.set(ph, true)
+      unique.push(ph)
+    }
+  }
+  unique.sort()
+  let buf = StringBuilder()
+  for ph in unique {
+    match self.placeholder_to_secret.get(ph) {
+      Some(secret) => {
+        buf.write_string(ph)
+        buf.write_char(':')
+        buf.write_string(vault_sha256_hex(secret))
+        buf.write_char('\n')
+      }
+      None => return None
+    }
+  }
+  Some(vault_sha256_hex(buf.to_string()))
+}
+
+///|
 pub fn Vault::len(self : Vault) -> Int32 {
   self.entries.length()
 }

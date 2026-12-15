@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   let help =
-    #|MoonLeak v0.3.0 — Secret Scanner & Reversible AI Privacy Redaction Engine
+    #|MoonLeak v0.3.1 — Secret Scanner & Reversible AI Privacy Redaction Engine
     #|
     #|Usage:
     #|  moonleak scan <path> [options]      Scan a file or directory recursively

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Independent external verification & quantitative benchmark harness for MoonLeak
 ecosystem integration prototypes:
-  1. `moon_repomix_redactor` (compiled against Mooncakes `Delthin/moon_repomix@0.7.0`
-     + `yzyqwd/moonleak@0.3.0`)
-  2. `maria_privacy_guard` (compiled against Mooncakes `yzyqwd/moonleak@0.3.0`,
-     matching `moonbitlang/maria` `Agent::execute_tool` boundary)
+  1. `moon_repomix_redactor` — runs the REAL upstream `Delthin/moon_repomix@0.7.0`
+     full `@repomix.pack()` pipeline against a materialized 9-file repo, comparing
+     upstream default packing vs MoonLeak (`yzyqwd/moonleak@0.3.1`) syntax-preserving
+     redaction + full `@repomix.pack()` + deferred batch restore.
+  2. `maria_privacy_guard` — standalone contract-aligned middleware prototype modeled
+     after `moonbitlang/maria` `Agent::execute_tool` (`agent/agent_tool.mbt:80-115`),
+     consuming published `yzyqwd/moonleak@0.3.1` (does NOT link upstream Maria binary).
 
-Performs independent Python `json` + PyYAML validation, zero-leak auditing,
-disk-restore structural checks, and release-binary latency measurements.
+Performs independent Python `json` + PyYAML validation, final packed bundle leak
+auditing, deferred batch restore assertions, disk-restore structural checks, and
+release-binary latency measurements.
 """
 
 from __future__ import annotations
@@ -72,7 +76,6 @@ def find_release_exe(mod_dir: Path, pkg_name: str) -> Path:
     for cand in candidates:
         if cand.exists():
             return cand
-    # Fallback search under _build/target
     for base in (mod_dir / "_build", mod_dir / "target"):
         if base.exists():
             for p in base.rglob(f"*{pkg_name}*{suffix}"):
@@ -113,7 +116,7 @@ def has_untyped_placeholder_corruption(obj: object) -> bool:
     return False
 
 
-def audit_zero_leaks(text: str) -> list[str]:
+def audit_leaks(text: str) -> list[str]:
     return [frag[:12] + "..." for frag in SYNTHETIC_SECRET_FRAGMENTS if frag in text]
 
 
@@ -136,24 +139,45 @@ def verify_repomix() -> dict[str, object]:
         proc = run_cmd([str(exe), "--export-dir", str(export_dir)], REPOMIX_DIR)
         report = json.loads(proc.stdout)
 
-        # Core quantitative assertions
-        assert report["moonleak_version"] == "0.3.0", report
-        assert report["secret_files_total"] == 6, report
-        assert report["raw_secrets_total"] == 12, report
-        assert report["upstream_repomix_secret_files_detected"] == 4, report
-        assert report["upstream_repomix_secret_files_dropped"] == 4, report
-        assert report["upstream_repomix_raw_secrets_leaked"] == 3, report
-        assert report["moonleak_secret_files_detected"] == 6, report
-        assert report["moonleak_raw_secrets_leaked"] == 0, report
-        assert report["moonleak_configs_retained"] == 8, report
+        # Core quantitative assertions on REAL upstream `@repomix.pack()` output
+        assert report["moonleak_version"] == "0.3.1", report
+        assert report["upstream_repomix_version"] == "0.7.0", report
+        assert report["total_files"] == 9, report
+        assert report["upstream_pack_files_included"] == 5, report
+        assert report["upstream_pack_files_skipped"] == 4, report
+        assert report["upstream_pack_security_dropped"] == 4, report
+        assert report["upstream_pack_bundle_unique_secrets_leaked"] == 3, report
+        assert report["moonleak_pack_files_included"] == 9, report
+        assert report["moonleak_pack_files_skipped"] == 0, report
+        assert report["moonleak_pack_configs_retained"] == 8, report
+        assert report["moonleak_pack_findings_count"] == 0, report
+        assert report["moonleak_pack_bundle_unique_secrets_leaked"] == 0, report
         assert report["moonleak_false_positives"] == 0, report
-        assert report["moonleak_lossless_files_verified"] == 9, report
+
+        # Deferred batch restore regression check (final expanded shared Vault)
+        if report["deferred_verified"] != report["total_files"]:
+            raise AssertionError(
+                f"After batch completion, {report['deferred_verified']}/{report['total_files']} "
+                f"verified with the final Vault. Failed files: {report['deferred_failed_files']}"
+            )
+        assert report["deferred_edited_restore_ok"] is True, report
+        assert report["deferred_wrong_vault_rejected"] is True, report
         assert report["moonleak_shared_placeholder_reused"] is True, report
         assert report["moonleak_pem_coord_roundtrip_ok"] is True, report
 
-        # External parser validation: Plain vs MoonLeak syntax=Auto
+        # Independent external audit of BOTH real packed bundles
+        up_bundle = (export_dir / "upstream__packed_bundle.txt").read_text(encoding="utf-8")
+        ml_bundle = (export_dir / "moonleak__packed_bundle.txt").read_text(encoding="utf-8")
+        up_bundle_leaks = audit_leaks(up_bundle)
+        ml_bundle_leaks = audit_leaks(ml_bundle)
+        assert len(up_bundle_leaks) == 3, f"Expected 3 unique leaks in upstream bundle, got {up_bundle_leaks}"
+        assert len(ml_bundle_leaks) == 0, f"MoonLeak packed bundle leaked secrets: {ml_bundle_leaks}"
+
+        # Independent external parser validation: Plain vs MoonLeak syntax=Auto
         plain_files = sorted(export_dir.glob("plain__*"))
-        ml_files = sorted(export_dir.glob("moonleak__*"))
+        ml_files = sorted(export_dir.glob("moonleak__*.yaml")) + sorted(
+            export_dir.glob("moonleak__*.json")
+        )
         assert len(plain_files) == 8, f"Expected 8 plain configs, got {len(plain_files)}"
         assert len(ml_files) == 8, f"Expected 8 moonleak configs, got {len(ml_files)}"
 
@@ -175,7 +199,7 @@ def verify_repomix() -> dict[str, object]:
             assert not has_untyped_placeholder_corruption(obj), (
                 f"MoonLeak config produced corrupted YAML mapping in {p.name}: {obj}"
             )
-            leaks = audit_zero_leaks(p.read_text(encoding="utf-8"))
+            leaks = audit_leaks(p.read_text(encoding="utf-8"))
             ml_external_leaks += len(leaks)
             assert not leaks, f"External leak audit failed on {p.name}: {leaks}"
             ml_valid += 1
@@ -183,6 +207,8 @@ def verify_repomix() -> dict[str, object]:
     median_ms = bench_median_ms(exe, REPOMIX_DIR)
     return {
         "report": report,
+        "upstream_bundle_external_leaks": len(up_bundle_leaks),
+        "moonleak_bundle_external_leaks": len(ml_bundle_leaks),
         "plain_parser_valid": plain_valid,
         "plain_parser_total": len(plain_files),
         "plain_failures": plain_failures,
@@ -203,18 +229,19 @@ def verify_maria() -> dict[str, object]:
         proc = run_cmd([str(exe), "--export-dir", str(export_dir)], MARIA_DIR)
         report = json.loads(proc.stdout)
 
-        assert report["moonleak_version"] == "0.3.0", report
-        assert report["baseline_llm_secrets_leaked"] == 5, report
-        assert report["baseline_event_log_secrets_leaked"] == 5, report
-        assert report["guarded_llm_secrets_leaked"] == 0, report
-        assert report["guarded_event_log_secrets_leaked"] == 0, report
+        assert report["mode"] == "standalone_contract_aligned_prototype", report
+        assert report["links_upstream_maria_directly"] is False, report
+        assert report["moonleak_version"] == "0.3.1", report
+        assert report["unredacted_rendered_payload_secrets"] == 5, report
+        assert report["guarded_rendered_payload_secrets"] == 0, report
+        assert report["deferred_multiturn_verified"] == 2, report
         assert report["shared_placeholder_reused"] is True, report
         assert report["pem_view_line_6_mapped_to_disk_line_9"] is True, report
         assert report["drifted_replace_in_file_disk_restore_ok"] is True, report
         assert report["write_to_file_disk_exact_restore_ok"] is True, report
         assert report["token_stream_5char_restore_ok"] is True, report
 
-        # External parser + zero-leak validation on outbound payloads sent to LLM
+        # External parser + zero-leak validation on outbound payloads
         outbound_yaml = export_dir / "maria_outbound__deploy.yaml"
         outbound_json = export_dir / "maria_outbound__app.json"
         outbound_log = export_dir / "maria_outbound__exec.log"
@@ -231,7 +258,7 @@ def verify_maria() -> dict[str, object]:
         assert isinstance(obj_j, dict) and obj_j.get("retries") == 3
 
         for p in (outbound_yaml, outbound_json, outbound_log):
-            leaks = audit_zero_leaks(p.read_text(encoding="utf-8"))
+            leaks = audit_leaks(p.read_text(encoding="utf-8"))
             assert not leaks, f"External leak audit failed on {p.name}: {leaks}"
 
         # External parser validation on restored files written back to local disk
@@ -263,27 +290,29 @@ def verify_maria() -> dict[str, object]:
 
 def main() -> None:
     print(f"Python {sys.version.split()[0]} | PyYAML {yaml.__version__}")
-    print("=" * 72)
-    print("[1/2] Verifying Prototype 1: Delthin/moon-repomix@0.7.0 vs yzyqwd/moonleak@0.3.0 ...")
+    print("=" * 76)
+    print("[1/2] Verifying Prototype 1: REAL Delthin/moon-repomix@0.7.0 pack() vs yzyqwd/moonleak@0.3.1 ...")
     repomix_res = verify_repomix()
+    rep = repomix_res["report"]
     print(
-        f"  PASS | plain parser valid: {repomix_res['plain_parser_valid']}/{repomix_res['plain_parser_total']}"
-        f" | moonleak parser valid: {repomix_res['moonleak_parser_valid']}/{repomix_res['moonleak_parser_total']}"
-        f" | external leaks: {repomix_res['moonleak_external_leaks']}"
+        f"  PASS | real upstream pack leaks: {repomix_res['upstream_bundle_external_leaks']}"
+        f" | moonleak+pack leaks: {repomix_res['moonleak_bundle_external_leaks']}"
+        f" | deferred restore: {rep['deferred_verified']}/{rep['total_files']}"
+        f" | plain YAML valid: {repomix_res['plain_parser_valid']}/{repomix_res['plain_parser_total']}"
+        f" | moonleak YAML/JSON valid: {repomix_res['moonleak_parser_valid']}/{repomix_res['moonleak_parser_total']}"
         f" | release median: {repomix_res['release_median_ms']} ms"
     )
-    for fail in repomix_res["plain_failures"]:
-        print(f"    [plain baseline broke PyYAML] {fail}")
 
-    print("[2/2] Verifying Prototype 2: moonbitlang/maria PrivacyGuard (yzyqwd/moonleak@0.3.0) ...")
+    print("[2/2] Verifying Prototype 2: Contract-aligned Maria PrivacyGuard (yzyqwd/moonleak@0.3.1) ...")
     maria_res = verify_maria()
+    mrep = maria_res["report"]
     print(
-        f"  PASS | outbound configs valid: {maria_res['outbound_configs_valid']}"
-        f" | disk restored configs valid: {maria_res['disk_restored_configs_valid']}"
-        f" | external leaks: {maria_res['outbound_external_leaks']}"
+        f"  PASS | unredacted->guarded channel secrets: {mrep['unredacted_rendered_payload_secrets']}->{mrep['guarded_rendered_payload_secrets']}"
+        f" | deferred multi-turn restore: {mrep['deferred_multiturn_verified']}/2"
+        f" | outbound/disk configs valid: {maria_res['outbound_configs_valid']} & {maria_res['disk_restored_configs_valid']}"
         f" | release median: {maria_res['release_median_ms']} ms"
     )
-    print("=" * 72)
+    print("=" * 76)
     summary = {
         "pyyaml_version": yaml.__version__,
         "moon_repomix_prototype": repomix_res,

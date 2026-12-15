@@ -5,7 +5,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [更新日志](CHANGELOG.md) | [**在线零上传 WASM Playground 体验 ↗**](https://yzyqwd.github.io/moonleak/)
 
 [![CI](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml/badge.svg)](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml)
-[![Mooncakes](https://img.shields.io/badge/mooncakes-yzyqwd%2Fmoonleak%20v0.3.0-orange.svg)](https://mooncakes.io/docs/yzyqwd/moonleak)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-yzyqwd%2Fmoonleak%20v0.3.1-orange.svg)](https://mooncakes.io/docs/yzyqwd/moonleak)
 [![Playground](https://github.com/yzyqwd/moonleak/actions/workflows/pages.yml/badge.svg)](https://yzyqwd.github.io/moonleak/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.cn/)
@@ -183,7 +183,7 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 | AC 预过滤消融（`256 KB` 干净 / 脏） | **106.7×**（`24.4 ms` vs `2,607 ms`）/ **70.7×**（`38.2 ms` vs `2,703 ms`） | — |
 | 核心 Wasm-GC 体积（`cmd/wasm`） | **134.7 KB gzip-9**（原始 `364.6 KB`，含完整 SourceMap 与 0 非字符串导入） | 不支持 WASM |
 | Wasm-GC 核内热延迟（`100 KB`） | **2.0 ms** 扫描（`46.3 MB/s`）· **2.7 ms** 脱敏 · **0.32 ms** 100-chunk 流式还原 | 不支持 WASM |
-| 双后端自动化测试（`wasm-gc` & `native`） | **258 / 258 全绿**（单测 + 44 规则对拍 + 加密 + 坐标映射 + 保故障复现 + 流式 + 属性测试） | — |
+| 双后端自动化测试（`wasm-gc` & `native`） | **259 / 259 全绿**（单测 + 44 规则对拍 + 加密 + 坐标映射 + 共享 Vault 延迟恢复 + 保故障复现 + 流式 + 属性测试） | — |
 | 形式化验证（CI 中 `moon prove` + Z3） | **12 / 12 goals proved**（`src/sourcemap/core`：往返、保长、二分左剪枝、引号偏移、边界零错位） | — |
 
 ### 独立外部解析器与双向坐标溯源验证
@@ -212,16 +212,16 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 
 ### 真实 MoonBit 生态集成原型与外部量化基线
 
-> 可通过 `python examples/integrations/verify_integrations.py` 一键复现（详见 [`examples/integrations/README.md`](examples/integrations/README.md)）。两个独立子项目均通过单导入直接消费发布在 Mooncakes.io 的 **`yzyqwd/moonleak@0.3.0`**，并由 **Python `json` + PyYAML 6.0.3** 独立校验语法、类型与零泄漏。
+> 可通过 `python examples/integrations/verify_integrations.py` 一键复现（详见 [`examples/integrations/README.md`](examples/integrations/README.md)）。两个独立子项目均通过单导入直接消费发布在 Mooncakes.io 的 **`yzyqwd/moonleak@0.3.1`**，并由 **Python `json` + PyYAML 6.0.3** 独立校验语法、类型与最终产物零泄漏。
 
-| 集成原型 | 基线（未集成 MoonLeak） | 集成 `yzyqwd/moonleak@0.3.0` 后 | Release 中位耗时 |
+| 集成原型 | 验证边界 | 基线对比集成 `yzyqwd/moonleak@0.3.1` 实测结果 | Release 中位耗时 |
 | :--- | :--- | :--- | ---: |
-| **[`moon_repomix_redactor`](examples/integrations/moon_repomix_redactor/)**（直接编译链接上游 `Delthin/moon_repomix@0.7.0`） | 整文件丢弃 **4/8** 份关键配置，且仍泄漏 **3/12** 原始密钥（Base64 K8s + `hf_`/`gsk_`）；普通脱敏导致 **4/8** YAML 在 PyYAML 6.0.3 中解析崩溃 | **0/12** 密钥泄漏、**8/8（100%）** 配置完整保留且 PyYAML/JSON 合法、**9/9** `ExactSnapshotVerified` 无损恢复、跨文件共享 Vault 与 PEM 行号精确回溯 | **27.08 ms** |
-| **[`maria_privacy_guard`](examples/integrations/maria_privacy_guard/)**（对齐 `moonbitlang/maria` `Agent::execute_tool` 边界） | 5 轮调试向出站 LLM API 泄漏 **5/5** 工作区密钥，同时向 `PostToolCall` 事件日志泄漏 **5/5** | LLM 与事件日志 **0/5** 泄漏（含 17 字节分片 stdout）、出站与落盘配置 **2/2** 合法、漂移占位符落盘还原 + PEM Line 6→9 回溯 + 5 字符逐块 `StreamRestorer` 全部通过 | **25.22 ms** |
+| **[`moon_repomix_redactor`](examples/integrations/moon_repomix_redactor/)** | **真实调用上游完整 `@repomix.pack()`**（9 文件落盘仓库直跑 `Delthin/moon_repomix@0.7.0`） | 上游默认按 `SECURITY.md` 保守策略排除 **4/8** 份配置（`SecurityFinding`），同时最终打包产物中仍有 **3/10** 个唯一原始密钥（Base64 K8s + `hf_`/`gsk_`）漏入；普通脱敏使 **4/8** 份 YAML 在 PyYAML 6.0.3 中解析崩溃。接入可选 `moonleak@0.3.1` 脱敏后再走完整 `@repomix.pack()`：**9/9** 文件完整打包（**8/8** 配置 PyYAML/JSON 合法、**0/10** 最终产物泄漏、**0** 上游误报），且全部文件处理完后用最终共享 Vault 执行**延迟批量恢复 9/9 达到 `ExactSnapshotVerified`** | **165.83 ms** *(含分词器加载 + 2× 完整 `pack()`)* |
+| **[`maria_privacy_guard`](examples/integrations/maria_privacy_guard/)** | **独立契约对齐原型**（按 `agent/agent_tool.mbt:80-115` 单一 `rendered` 通道建模，**未直接链接/运行 Maria 主程序**） | 在 5 轮合成工具工作流中，将模拟 `rendered` 出站负载内的合成密钥从 **5/5 → 0/5**（含 17 字节分片 stdout），出站与落盘配置 **2/2** 经 PyYAML/JSON 合法，**2/2** 跨轮延迟共享 Vault 恢复通过，漂移占位符落盘还原、PEM Line 6→9 回溯与 5 字符 `StreamRestorer` 全部通过（接入真实 Maria 主程序后的端到端效果待后续集成验证） | **26.55 ms** *(独立合成工作流)* |
 
 ### 上游 MoonBit 生态回馈
 
-- 正式将 [`yzyqwd/moonleak@0.3.0`](https://mooncakes.io/docs/yzyqwd/moonleak) 发布至 Mooncakes.io，提供单导入根包 API（`scan`、`has_secrets`、`redact`、`redact_with_map`、`Engine::redact_with_vault_and_map`、`StreamRestorer` 与 24 个重导出核心类型）。
+- 正式将 [`yzyqwd/moonleak@0.3.1`](https://mooncakes.io/docs/yzyqwd/moonleak) 发布至 Mooncakes.io，提供单导入根包 API（`scan`、`has_secrets`、`redact`、`redact_with_map`、`Engine::redact_with_vault_and_map`、支持共享 Vault 延迟恢复的 `Vault::fingerprint_for`、`StreamRestorer` 与 24 个重导出核心类型）。
 - 向上游官方仓库提交修复 PR [`moonbitlang/regexp.mbt#22`](https://github.com/moonbitlang/regexp.mbt/pull/22)，修复 `is_word_char_at` 在 `\b`/`\B` 邻接 UTF-16 代理对（如 4 字节 Emoji）时的 `Option::unwrap` panic，四后端（`wasm` / `wasm-gc` / `js` / `native`）159/159 回归测试全绿。
 
 ---
@@ -233,7 +233,7 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 - [x] **M7–M8**：零上传离线 WASM Playground 上线 GitHub Pages、同机 Gitleaks v8.30.1 吞吐与 AC 消融压测、确定性属性测试及 GitHub Action / pre-commit 模板
 - [x] **M9（Route C — 语法保持 SourceMap 与形式化验证）**：`O(log S)` 双向 UTF-8/UTF-16 `RedactionMap`（含 CRLF/无快照非 ASCII 边界拒绝、三态恢复校验 `ExactSnapshotVerified`/`EditedBestEffort`/`Rejected`、`vault_digest` 绑定与反序列化不变量校验）、文档级多行 JSON/YAML 语法保持（锚点/标签/块标量 `|2`/多行纯文本与引号/多行流集合）、`moonleak locate`、`moon prove` + Z3 形式化验证（`src/sourcemap/core` **12/12** goals CI 实证）、39 配置外部解析器 + 8 项 Vault 防误删验证集、双栏联动 WASM Playground（`134.7 KB gzip-9`）与严格超限拒绝的 `StreamRedactor`
 - [x] **M10（Route A — 保故障最小脱敏复现器）**：纯 MoonBit `src/repro`（记忆化 `ddmin` + 严格正交 6 关系格 + 合成后再缩减 + 默认强制 `--expect-sig` + 实验性多行 `--auto-sig` + `--forbid-sig` + 双层零残留审计）、`moonleak repro` CLI、20 项外部程序 CI 验证套件（**11/11** 干净目录复现与独立 1-minimality 复核 + **9/9** 精确拒绝）、多平台 Release 工作流与上游官方 PR `moonbitlang/regexp.mbt#22`
-- [x] **M11（Mooncakes 正式发布与生态集成原型）**：单导入根公共 API 与 `Engine::redact_with_vault_and_map`、正式发布 **`yzyqwd/moonleak@0.3.0`** 至 Mooncakes.io，并交付面向 `Delthin/moon-repomix@0.7.0` 与 `moonbitlang/maria` 的独立可运行集成原型与 PyYAML 6.0.3 外部量化基线（**258/258** 双端测试全绿）
+- [x] **M11（Mooncakes 正式发布与生态集成原型）**：单导入根公共 API、`Engine::redact_with_vault_and_map` 与子集指纹 `Vault::fingerprint_for` 共享 Vault 延迟恢复，正式发布 **`yzyqwd/moonleak@0.3.1`** 至 Mooncakes.io，并交付直跑上游 `Delthin/moon_repomix@0.7.0` 完整 `pack()` 的端到端集成实验与 `maria` 契约对齐中间件原型（**259/259** 双端测试全绿）
 
 ---
 

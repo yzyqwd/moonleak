@@ -47,7 +47,7 @@ pub using @repro {
 ///|
 /// Return the current MoonLeak library version.
 pub fn version() -> String {
-  "0.3.0"
+  "0.3.1"
 }
 
 ///|

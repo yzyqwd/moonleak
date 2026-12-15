@@ -54,6 +54,7 @@ pub fn Vault::allocate_for_finding(Self, @scanner.Finding, Map[String, Bool]) ->
 pub fn Vault::bind_snapshot_digests(Self, String, String) -> Unit
 pub fn Vault::entries(Self) -> Array[VaultEntry]
 pub fn Vault::fingerprint(Self) -> String
+pub fn Vault::fingerprint_for(Self, Array[String]) -> String?
 pub fn Vault::from_json_string(String) -> Self raise VaultError
 pub fn Vault::is_empty(Self) -> Bool
 pub fn Vault::len(Self) -> Int32

@@ -4,6 +4,13 @@ All notable changes to **MoonLeak** are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
+### Fixed
+- **Shared Multi-File Vault Deferred Restore (`Vault::fingerprint_for` & `RedactionMap::restore_checked`)**:
+  - Added `Vault::fingerprint_for(placeholders)` so each `RedactionMap` cryptographically binds ONLY the placeholder subset referenced by its own segments rather than the entire mutable session `Vault`.
+  - Enables deferred batch workflows (`redact A, B, C -> shared Vault -> AI -> restore A, B, C later`) to achieve `ExactSnapshotVerified` across all files even after subsequent files append unrelated entries to the shared `Vault`, while preserving 100% wrong-vault (`R1.1`), AI-edited best-effort (`R1.2`), incomplete-vault, and backward-compatible single-file digest protection.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

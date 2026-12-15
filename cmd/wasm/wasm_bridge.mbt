@@ -83,7 +83,7 @@ fn findings_to_json(findings : Array[@scanner.Finding]) -> Json {
 /// Return the MoonLeak WASM core version string.
 #export_name("version")
 pub fn version() -> String {
-  "0.3.0"
+  "0.3.1"
 }
 
 ///|

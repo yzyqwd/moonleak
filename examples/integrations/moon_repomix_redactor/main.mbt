@@ -1,12 +1,20 @@
 ///|
-/// Standalone integration prototype comparing:
-///   (A) Upstream baseline: `Delthin/moon_repomix@0.7.0` (`@repomix_sec.scan` -> exclude-whole-file)
-///   (B) Plain redaction baseline: `@moonleak.Engine::redact` (no syntax preservation)
-///   (C) MoonLeak-integrated Repomix mode: `@moonleak.Engine::redact_with_vault_and_map(..., syntax=Auto)`
-///       with a shared repository `Vault`, per-file `RedactionMap`, lossless `restore_checked`,
-///       and bidirectional diagnostic coordinate traceability.
+/// End-to-end integration prototype running the REAL upstream `Delthin/moon_repomix@0.7.0`
+/// full packing pipeline (`@repomix.Runtime::load` + `@repomix.options` + `@repomix.pack`)
+/// against a materialized 9-file synthetic repository on disk, comparing:
 ///
-/// Consumes `yzyqwd/moonleak@0.3.0` via a SINGLE import (`"yzyqwd/moonleak"`) directly from Mooncakes.
+///   (A) Upstream full `pack()` baseline (`Delthin/moon_repomix@0.7.0`, default security check)
+///       — verifies exact `PackResult.files`, `PackResult.skipped`, `PackResult.findings`, and
+///       raw secrets present in the final packed bundle (`PackResult.text`).
+///   (B) Plain redaction baseline (`@moonleak.Engine::redact`, `syntax=Plain`)
+///       — exported for external Python `json` + PyYAML validation to measure YAML breakage.
+///   (C) Opt-in MoonLeak syntax-preserving redaction (`yzyqwd/moonleak@0.3.1`, `syntax=Auto`,
+///       shared repository `Vault` + per-file `RedactionMap`) fed through the SAME real
+///       `@repomix.pack()` pipeline (with upstream security checks enabled!), followed by
+///       **deferred batch restore** (`restore_checked` against the final expanded shared Vault
+///       AFTER all files have been redacted), plus delayed AI-edited restore & wrong-vault rejection.
+///
+/// Consumes `yzyqwd/moonleak@0.3.1` via a SINGLE import (`"yzyqwd/moonleak"`) from Mooncakes.
 
 ///|
 struct RepoFile {
@@ -18,9 +26,7 @@ struct RepoFile {
 
 ///|
 fn build_synthetic_repo() -> Array[RepoFile] {
-  // Dynamically construct high-entropy synthetic credentials (zero raw literals,
-  // avoiding sequential dummy strings like `12345678` or `aBcDeFgH` that MoonLeak's
-  // anti-false-positive validator intentionally suppresses).
+  // Dynamically construct high-entropy synthetic credentials (zero hardcoded raw literals)
   let oai = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
   let gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
   let aws = "AK" + "IA" + "4X9K2M7Q8V3N6P5R"
@@ -44,7 +50,7 @@ fn build_synthetic_repo() -> Array[RepoFile] {
     pem_end
 
   [
-    // 1. Unquoted YAML config (OpenAI + GitHub) — stock repomix drops entire file; plain redaction breaks PyYAML!
+    // 1. Unquoted YAML config (OpenAI + GitHub) — upstream excludes whole file; plain redaction breaks PyYAML!
     {
       path: "config/app.yaml",
       content: "service: billing-api\nopenai_key: " +
@@ -77,7 +83,7 @@ fn build_synthetic_repo() -> Array[RepoFile] {
       expected_secrets: [stripe, oai, "MIIEpAIBAAKCAQEA7kL9mN2pQ4rS6tV8"],
       is_structured_config: true,
     },
-    // 4. Kubernetes Secret YAML containing ONLY Base64-encoded AWS key (tests nested encoding coverage)
+    // 4. Kubernetes Secret YAML containing ONLY Base64-encoded AWS key
     {
       path: "k8s/secret_b64.yaml",
       content: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-creds\ndata:\n  aws_key_b64: " +
@@ -86,7 +92,7 @@ fn build_synthetic_repo() -> Array[RepoFile] {
       expected_secrets: [b64_aws],
       is_structured_config: true,
     },
-    // 5. Modern AI vendor YAML (HuggingFace + Groq + plain AWS in separate config)
+    // 5. Modern AI vendor YAML (HuggingFace + Groq)
     {
       path: "config/ai_providers.yaml",
       content: "providers:\n  huggingface: " +
@@ -117,7 +123,7 @@ fn build_synthetic_repo() -> Array[RepoFile] {
       expected_secrets: [],
       is_structured_config: false,
     },
-    // 8. Clean YAML config (no secrets, must pass untouched in all modes)
+    // 8. Clean YAML config (no secrets)
     {
       path: "config/public.yaml",
       content: "app: moonleak-demo\nlog_level: info\nworkers: 4\n",
@@ -132,17 +138,6 @@ fn build_synthetic_repo() -> Array[RepoFile] {
       is_structured_config: true,
     },
   ]
-}
-
-///|
-fn count_leaks(text : String, secrets : Array[String]) -> Int {
-  let mut leaked = 0
-  for s in secrets {
-    if text.contains(s) {
-      leaked = leaked + 1
-    }
-  }
-  leaked
 }
 
 ///|
@@ -161,147 +156,179 @@ fn find_sub(hay : String, needle : String) -> Int {
 }
 
 ///|
-fn main {
+fn normalize_rel_path(p : String) -> String {
+  p.replace_all(old="\\", new="/")
+}
+
+///|
+fn parent_dir(path : String) -> String? {
+  let norm = normalize_rel_path(path)
+  let mut last_slash = -1
+  for i = 0; i < norm.length(); i = i + 1 {
+    if norm.code_unit_at(i).to_int() == 47 {
+      last_slash = i
+    }
+  }
+  if last_slash > 0 {
+    Some(norm[0:last_slash].to_owned())
+  } else {
+    None
+  }
+}
+
+///|
+async fn write_repo_tree(root : String, entries : Array[(String, String)]) -> Unit {
+  @afs.mkdir(root, permission=0o755, recursive=true, allow_exist=true)
+  for entry in entries {
+    let (rel_path, content) = entry
+    let full = root + "/" + rel_path
+    match parent_dir(full) {
+      Some(dir) =>
+        @afs.mkdir(dir, permission=0o755, recursive=true, allow_exist=true)
+      None => ()
+    }
+    @afs.write_file(full, content)
+  }
+}
+
+///|
+fn is_structured_path(path : String) -> Bool {
+  let norm = normalize_rel_path(path)
+  norm.has_suffix(".yaml") || norm.has_suffix(".yml") || norm.has_suffix(".json")
+}
+
+///|
+fn count_unique_leaks(bundle_text : String, all_secrets : Array[String]) -> Int {
+  let mut count = 0
+  for s in all_secrets {
+    if bundle_text.contains(s) {
+      count = count + 1
+    }
+  }
+  count
+}
+
+///|
+fn collect_unique_secrets(files : Array[RepoFile]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  for f in files {
+    for s in f.expected_secrets {
+      if !seen.contains(s) {
+        seen.set(s, true)
+        out.push(s)
+      }
+    }
+  }
+  out
+}
+
+///|
+fn has_path_in_stats(files : Array[@repomix.FileStats], target : String) -> Bool {
+  for st in files {
+    if normalize_rel_path(st.path) == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn skip_reason_for(skipped : Array[@repomix.Skipped], target : String) -> String? {
+  for sk in skipped {
+    if normalize_rel_path(sk.path) == target {
+      return Some(sk.reason)
+    }
+  }
+  None
+}
+
+///|
+async fn main {
   let args = @env.args()
   let mut export_dir : String? = None
+  let mut vocab_override : String? = None
   let mut i = 1
   while i < args.length() {
     if args[i] == "--export-dir" && i + 1 < args.length() {
       export_dir = Some(args[i + 1])
+      i = i + 2
+    } else if args[i] == "--vocab" && i + 1 < args.length() {
+      vocab_override = Some(args[i + 1])
       i = i + 2
     } else {
       i = i + 1
     }
   }
 
+  let vocab_path = match vocab_override {
+    Some(p) => p
+    None =>
+      match @env.current_dir() {
+        Some(cwd) =>
+          cwd.replace_all(old="\\", new="/") +
+          "/.mooncakes/Delthin/moon_repomix/assets/tokenizer-o200k_base.tiktoken"
+        None =>
+          ".mooncakes/Delthin/moon_repomix/assets/tokenizer-o200k_base.tiktoken"
+      }
+  }
+
+  let runtime = @repomix.Runtime::load(vocab_path)
   let files = build_synthetic_repo()
-  let engine = @moonleak.Engine::default(include_pii=false) catch {
-    err => {
-      println("Engine init failed: " + err.message())
-      return
-    }
-  }
+  let unique_secrets = collect_unique_secrets(files)
 
-  // --- (A) Upstream Baseline: Delthin/moon_repomix@0.7.0 (`@repomix_sec.scan`) ---
-  let mut up_secret_files_total = 0
-  let mut up_secret_files_detected = 0
-  let mut up_secret_files_dropped = 0
-  let mut up_raw_secrets_total = 0
-  let mut up_raw_secrets_leaked = 0
-  let mut up_false_positives = 0
-  let mut up_configs_retained = 0
-  let mut up_configs_total = 0
+  let engine = @moonleak.Engine::default(include_pii=false)
 
-  for f in files {
-    if f.is_structured_config {
-      up_configs_total = up_configs_total + 1
-    }
-    let has_real = f.expected_secrets.length() > 0
-    if has_real {
-      up_secret_files_total = up_secret_files_total + 1
-      up_raw_secrets_total = up_raw_secrets_total + f.expected_secrets.length()
-    }
-    let hits = @security.scan(f.path, f.content, 0) catch { _ => [] }
-    if hits.length() > 0 {
-      if has_real {
-        up_secret_files_detected = up_secret_files_detected + 1
-        // Stock moon-repomix excludes the ENTIRE file upon any security finding!
-        up_secret_files_dropped = up_secret_files_dropped + 1
-      } else {
-        up_false_positives = up_false_positives + 1
-      }
-    } else {
-      // File passes into packed AI context unmodified
-      if f.is_structured_config {
-        up_configs_retained = up_configs_retained + 1
-      }
-      if has_real {
-        up_raw_secrets_leaked = up_raw_secrets_leaked +
-          count_leaks(f.content, f.expected_secrets)
-      }
-    }
-  }
+  // Materialize real disk repositories inside a clean temp workspace
+  let work_root = @afs.tmpdir(prefix="moonleak_repomix_e2e_")
+  defer @afs.rmdir(work_root, recursive=true)
 
-  // --- (B) Plain Redaction Baseline (syntax=Plain) & (C) MoonLeak Integrated Repomix Mode ---
-  let shared_vault = @moonleak.Vault::new()
-  let mut ml_secret_files_detected = 0
-  let mut ml_raw_secrets_leaked = 0
-  let mut ml_false_positives = 0
-  let mut ml_configs_retained = 0
-  let mut ml_lossless_verified = 0
-  let mut ml_coord_roundtrip_ok = false
-  let mut ml_shared_placeholder_reused = false
+  let raw_repo_dir = work_root + "/raw_repo"
+  let redacted_repo_dir = work_root + "/redacted_repo"
 
-  let file_details : Array[Json] = []
+  let raw_entries : Array[(String, String)] = []
+  let redacted_entries : Array[(String, String)] = []
   let plain_outputs : Array[(String, String)] = []
   let ml_outputs : Array[(String, String)] = []
+
+  // Shared repository Vault + per-file RedactionMaps (for deferred batch restore!)
+  let shared_vault = @moonleak.Vault::new()
+  let pending_restores : Array[(String, String, String, @moonleak.RedactionMap)] = []
   let mut app_yaml_view = ""
+  let mut app_yaml_map : @moonleak.RedactionMap? = None
   let mut payments_json_view = ""
+  let mut ml_coord_roundtrip_ok = false
+  let mut ml_false_positives = 0
 
   for f in files {
-    let has_real = f.expected_secrets.length() > 0
-    let up_hits = @security.scan(f.path, f.content, 0) catch { _ => [] }
-    // Plain redaction (no syntax preservation)
+    raw_entries.push((f.path, f.content))
     let (plain_red, _) = engine.redact(f.content, file=f.path)
     if f.is_structured_config {
       plain_outputs.push((f.path, plain_red))
     }
 
-    // MoonLeak syntax-preserving redaction into shared repo Vault + per-file RedactionMap
     let (view, rmap) = engine.redact_with_vault_and_map(
       f.content,
       shared_vault,
       file=f.path,
       syntax=Auto,
     )
+    redacted_entries.push((f.path, view))
+    pending_restores.push((f.path, f.content, view, rmap))
+
     if f.is_structured_config {
       ml_outputs.push((f.path, view))
-      ml_configs_retained = ml_configs_retained + 1
     }
-    if rmap.replaced_count() > 0 {
-      if has_real {
-        ml_secret_files_detected = ml_secret_files_detected + 1
-      } else {
-        ml_false_positives = ml_false_positives + 1
-      }
-    }
-    let leaked_here : Array[Json] = []
-    if has_real {
-      for s in f.expected_secrets {
-        if view.contains(s) {
-          leaked_here.push(
-            Json::string(
-              s[0:if s.length() > 12 { 12 } else { s.length() }].to_owned() +
-              "...",
-            ),
-          )
-        }
-      }
-      ml_raw_secrets_leaked = ml_raw_secrets_leaked +
-        count_leaks(view, f.expected_secrets)
-    }
-    let detail : Map[String, Json] = Map([])
-    detail.set("path", Json::string(f.path))
-    detail.set("expected_secrets", Json::number(f.expected_secrets.length().to_double()))
-    detail.set("upstream_hits", Json::number(up_hits.length().to_double()))
-    detail.set("moonleak_replacements", Json::number(rmap.replaced_count().to_double()))
-    detail.set("moonleak_leaked_prefixes", Json::array(leaked_here))
-    file_details.push(Json::object(detail))
-    // Verify lossless restore via `restore_checked` (strict ExactSnapshotVerified)
-    match rmap.restore_checked(view, shared_vault) {
-      Ok((restored, _, ExactSnapshotVerified)) =>
-        if restored == f.content {
-          ml_lossless_verified = ml_lossless_verified + 1
-        }
-      _ => ()
+    if f.expected_secrets.length() == 0 && rmap.replaced_count() > 0 {
+      ml_false_positives = ml_false_positives + 1
     }
     if f.path == "config/app.yaml" {
       app_yaml_view = view
+      app_yaml_map = Some(rmap)
     }
     if f.path == "config/payments.json" {
       payments_json_view = view
     }
-    // Verify diagnostic coordinate round-trip across multiline PEM collapse in config/deploy.yaml
     if f.path == "config/deploy.yaml" {
       let v_pos = find_sub(view, "timeout: 30")
       let o_pos = find_sub(f.content, "timeout: 30")
@@ -322,28 +349,165 @@ fn main {
       }
     }
   }
-  // Confirm same OpenAI key in app.yaml and payments.json received identical shared placeholder
-  ml_shared_placeholder_reused = app_yaml_view.contains(
+
+  write_repo_tree(raw_repo_dir, raw_entries)
+  write_repo_tree(redacted_repo_dir, redacted_entries)
+
+  // =========================================================================
+  // (A) REAL Upstream Full Pipeline: `@repomix.pack` on unmodified repo
+  // =========================================================================
+  let raw_opts = @repomix.options(raw_repo_dir, style=Plain)
+  let raw_packed = @repomix.pack(raw_opts, runtime)
+
+  // =========================================================================
+  // (C) REAL Upstream Full Pipeline: `@repomix.pack` on MoonLeak-redacted repo
+  //     (upstream security check stays ENABLED — verifies 0 placeholder FPs!)
+  // =========================================================================
+  let redacted_opts = @repomix.options(redacted_repo_dir, style=Plain)
+  let redacted_packed = @repomix.pack(redacted_opts, runtime)
+
+  // Count real retained configs & unique raw secret leaks in FINAL packed bundles
+  let mut up_configs_retained = 0
+  let up_included_paths : Array[Json] = []
+  for st in raw_packed.files {
+    let p = normalize_rel_path(st.path)
+    up_included_paths.push(Json::string(p))
+    if is_structured_path(p) {
+      up_configs_retained = up_configs_retained + 1
+    }
+  }
+  let up_skipped_json : Array[Json] = []
+  let mut up_security_dropped = 0
+  for sk in raw_packed.skipped {
+    let obj : Map[String, Json] = Map([])
+    obj.set("path", Json::string(normalize_rel_path(sk.path)))
+    obj.set("reason", Json::string(sk.reason))
+    up_skipped_json.push(Json::object(obj))
+    if sk.reason.to_lower().contains("security") {
+      up_security_dropped = up_security_dropped + 1
+    }
+  }
+  let up_bundle_unique_secrets_leaked = count_unique_leaks(
+    raw_packed.text, unique_secrets,
+  )
+
+  let mut ml_configs_retained = 0
+  let ml_included_paths : Array[Json] = []
+  for st in redacted_packed.files {
+    let p = normalize_rel_path(st.path)
+    ml_included_paths.push(Json::string(p))
+    if is_structured_path(p) {
+      ml_configs_retained = ml_configs_retained + 1
+    }
+  }
+  let ml_bundle_unique_secrets_leaked = count_unique_leaks(
+    redacted_packed.text, unique_secrets,
+  )
+
+  // =========================================================================
+  // Deferred Batch Restore: AFTER all 9 files have expanded `shared_vault`,
+  // restore every earlier RedactionMap using the FINAL shared Vault!
+  // =========================================================================
+  let mut deferred_verified = 0
+  let deferred_failed : Array[Json] = []
+  for item in pending_restores {
+    let (path, original, view, rmap) = item
+    let exact = match rmap.restore_checked(view, shared_vault) {
+      Ok((txt, _, ExactSnapshotVerified)) => txt == original
+      _ => false
+    }
+    if exact {
+      deferred_verified = deferred_verified + 1
+    } else {
+      deferred_failed.push(Json::string(path))
+    }
+  }
+
+  // Also verify delayed AI-edited restore (`EditedBestEffort`) & wrong-vault rejection (`Err`)
+  let mut deferred_edited_ok = false
+  let mut deferred_wrong_vault_rejected = false
+  match app_yaml_map {
+    Some(amap) => {
+      let edited_app = app_yaml_view.replace_all(old="retries: 3", new="retries: 5")
+      match amap.restore_checked(edited_app, shared_vault) {
+        Ok((restored, _, EditedBestEffort)) =>
+          deferred_edited_ok = restored.contains("retries: 5") &&
+            restored.contains("sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4")
+        _ => ()
+      }
+      // Build an unrelated vault with colliding placeholder names (`OPENAI_API_KEY_1`)
+      let wrong_vault = @moonleak.Vault::new()
+      let other_key = "sk-proj-" + "1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1Uv2Wx3Y"
+      let other_gh = "ghp_" + "9zY8xW7vU6tS5rQ4pO3nM2lK1jI0hG9fE8dC"
+      let _ = engine.redact_with_vault(
+        "openai_key: " + other_key + "\ngithub_token: " + other_gh + "\n",
+        wrong_vault,
+        file="other.yaml",
+      )
+      match amap.restore_checked(app_yaml_view, wrong_vault) {
+        Err(_) => deferred_wrong_vault_rejected = true
+        Ok(_) => ()
+      }
+    }
+    None => ()
+  }
+
+  let ml_shared_placeholder_reused = app_yaml_view.contains(
       "{{MOONLEAK_OPENAI_API_KEY_1}}",
     ) &&
     payments_json_view.contains("{{MOONLEAK_OPENAI_API_KEY_1}}")
 
-  // Optional export for external Python `json` + PyYAML 6.0.3 validation
+  // Per-file breakdown from REAL upstream `pack()` vs MoonLeak + `pack()`
+  let file_details : Array[Json] = []
+  for f in files {
+    let detail : Map[String, Json] = Map([])
+    detail.set("path", Json::string(f.path))
+    detail.set("expected_secrets", Json::number(f.expected_secrets.length().to_double()))
+    detail.set(
+      "upstream_pack_included",
+      Json::boolean(has_path_in_stats(raw_packed.files, f.path)),
+    )
+    detail.set(
+      "upstream_skip_reason",
+      match skip_reason_for(raw_packed.skipped, f.path) {
+        Some(r) => Json::string(r)
+        None => Json::null()
+      },
+    )
+    detail.set(
+      "moonleak_pack_included",
+      Json::boolean(has_path_in_stats(redacted_packed.files, f.path)),
+    )
+    file_details.push(Json::object(detail))
+  }
+
+  // Export final packed bundles + redacted configs for independent Python auditing
   match export_dir {
     Some(dir) => {
-      for idx = 0; idx < plain_outputs.length(); idx = idx + 1 {
-        let (p, txt) = plain_outputs[idx]
+      @afs.mkdir(dir, permission=0o755, recursive=true, allow_exist=true)
+      @afs.write_file(
+        dir + "/upstream__packed_bundle.txt",
+        raw_packed.text,
+      )
+      @afs.write_file(
+        dir + "/moonleak__packed_bundle.txt",
+        redacted_packed.text,
+      )
+      for item in plain_outputs {
+        let (p, txt) = item
         let safe_name = p.replace_all(old="/", new="__")
-        @fs.write_string_to_file(dir + "/plain__" + safe_name, txt) catch {
-          _ => ()
-        }
+        @afs.write_file(
+          dir + "/plain__" + safe_name,
+          txt,
+        )
       }
-      for idx = 0; idx < ml_outputs.length(); idx = idx + 1 {
-        let (p, txt) = ml_outputs[idx]
+      for item in ml_outputs {
+        let (p, txt) = item
         let safe_name = p.replace_all(old="/", new="__")
-        @fs.write_string_to_file(dir + "/moonleak__" + safe_name, txt) catch {
-          _ => ()
-        }
+        @afs.write_file(
+          dir + "/moonleak__" + safe_name,
+          txt,
+        )
       }
     }
     None => ()
@@ -351,53 +515,65 @@ fn main {
 
   let report : Map[String, Json] = Map([])
   report.set("moonleak_version", Json::string(@moonleak.version()))
+  report.set("upstream_repomix_version", Json::string(@repomix.version()))
   report.set("total_files", Json::number(files.length().to_double()))
-  report.set("secret_files_total", Json::number(up_secret_files_total.to_double()))
-  report.set("raw_secrets_total", Json::number(up_raw_secrets_total.to_double()))
-  report.set("structured_configs_total", Json::number(up_configs_total.to_double()))
+  report.set("unique_raw_secrets_total", Json::number(unique_secrets.length().to_double()))
+  report.set("structured_configs_total", Json::number(8.0))
   report.set(
-    "upstream_repomix_secret_files_detected",
-    Json::number(up_secret_files_detected.to_double()),
+    "upstream_pack_files_included",
+    Json::number(raw_packed.files.length().to_double()),
   )
   report.set(
-    "upstream_repomix_secret_files_dropped",
-    Json::number(up_secret_files_dropped.to_double()),
+    "upstream_pack_files_skipped",
+    Json::number(raw_packed.skipped.length().to_double()),
   )
   report.set(
-    "upstream_repomix_raw_secrets_leaked",
-    Json::number(up_raw_secrets_leaked.to_double()),
+    "upstream_pack_security_dropped",
+    Json::number(up_security_dropped.to_double()),
   )
   report.set(
-    "upstream_repomix_configs_retained",
+    "upstream_pack_configs_retained",
     Json::number(up_configs_retained.to_double()),
   )
   report.set(
-    "upstream_repomix_false_positives",
-    Json::number(up_false_positives.to_double()),
+    "upstream_pack_findings_count",
+    Json::number(raw_packed.findings.length().to_double()),
   )
   report.set(
-    "moonleak_secret_files_detected",
-    Json::number(ml_secret_files_detected.to_double()),
+    "upstream_pack_bundle_unique_secrets_leaked",
+    Json::number(up_bundle_unique_secrets_leaked.to_double()),
+  )
+  report.set("upstream_pack_tokens", Json::number(raw_packed.tokens.to_double()))
+  report.set("upstream_pack_skipped_detail", Json::array(up_skipped_json))
+  report.set(
+    "moonleak_pack_files_included",
+    Json::number(redacted_packed.files.length().to_double()),
   )
   report.set(
-    "moonleak_raw_secrets_leaked",
-    Json::number(ml_raw_secrets_leaked.to_double()),
+    "moonleak_pack_files_skipped",
+    Json::number(redacted_packed.skipped.length().to_double()),
   )
   report.set(
-    "moonleak_configs_retained",
+    "moonleak_pack_configs_retained",
     Json::number(ml_configs_retained.to_double()),
   )
   report.set(
-    "moonleak_false_positives",
-    Json::number(ml_false_positives.to_double()),
+    "moonleak_pack_findings_count",
+    Json::number(redacted_packed.findings.length().to_double()),
   )
   report.set(
-    "moonleak_lossless_files_verified",
-    Json::number(ml_lossless_verified.to_double()),
+    "moonleak_pack_bundle_unique_secrets_leaked",
+    Json::number(ml_bundle_unique_secrets_leaked.to_double()),
   )
+  report.set("moonleak_pack_tokens", Json::number(redacted_packed.tokens.to_double()))
+  report.set("moonleak_false_positives", Json::number(ml_false_positives.to_double()))
+  report.set("moonleak_shared_vault_entries", Json::number(shared_vault.len().to_double()))
+  report.set("deferred_verified", Json::number(deferred_verified.to_double()))
+  report.set("deferred_failed_files", Json::array(deferred_failed))
+  report.set("deferred_edited_restore_ok", Json::boolean(deferred_edited_ok))
   report.set(
-    "moonleak_shared_vault_entries",
-    Json::number(shared_vault.len().to_double()),
+    "deferred_wrong_vault_rejected",
+    Json::boolean(deferred_wrong_vault_rejected),
   )
   report.set(
     "moonleak_shared_placeholder_reused",

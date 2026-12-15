@@ -1,23 +1,28 @@
 ///|
-/// Drop-in PrivacyGuard middleware prototype matching `moonbitlang/maria`'s
-/// `Agent::execute_tool` / `@tool.Tool` boundary (`maria/agent/agent_tool.mbt:80-115`).
+/// Standalone contract-aligned PrivacyGuard middleware prototype modeled after
+/// `moonbitlang/maria`'s `Agent::execute_tool` boundary (`agent/agent_tool.mbt:80-115`).
 ///
-/// Consumes `yzyqwd/moonleak@0.3.0` directly from Mooncakes via a SINGLE import
-/// (`"yzyqwd/moonleak"`), comparing:
-///   (A) Stock Maria baseline: raw tool results flow directly into `@ai.tool_message`
-///       and `PostToolCall` event traces.
-///   (B) Maria + PrivacyGuard:
-///       - Outbound `read_file`: syntax-preserving redaction (`syntax=Auto`) with
-///         shared session `Vault` + per-file `RedactionMap`.
-///       - Outbound `execute_command`: line-buffered chunked stdout redaction so
-///         arbitrary chunk boundaries never split & leak secrets.
-///       - Outbound `PostToolCall` event log: scrubbed before persistence/emission.
-///       - Diagnostic traceability: `RedactionMap::locate_view_line_col` maps
-///         LLM-reported line numbers on PEM-collapsed views back to disk lines.
-///       - Inbound `replace_in_file` / `write_to_file`: restores placeholders
-///         (tolerating LLM whitespace/case drift) and preserves untouched secrets.
-///       - Inbound LLM streaming response: `StreamRestorer` restores secrets
-///         token-by-token even when placeholders are split across 5-char chunks.
+/// Scope & Transparency Note:
+///   - `moonbitlang/maria` is not published as a Mooncakes library package, so this
+///     standalone module does NOT compile or execute the upstream Maria binary directly.
+///   - Instead, it models the exact single `rendered` output channel observed in
+///     `agent/agent_tool.mbt:108-114` (where the same `rendered` string is passed to both
+///     `agent.emit(PostToolCall(..., rendered~))` and `@ai.tool_message(content=rendered, ...)`)
+///     over a synthetic 5-turn tool workflow, consuming published `yzyqwd/moonleak@0.3.1`
+///     via a SINGLE import (`"yzyqwd/moonleak"`).
+///
+/// Verified prototype capabilities:
+///   1. Outbound `read_file`: syntax-preserving redaction (`syntax=Auto`) into a shared
+///      session `Vault` + per-file `RedactionMap`.
+///   2. Outbound `execute_command`: line-buffered chunked stdout redaction so 17-byte
+///      stream chunks cannot slice credentials mid-token.
+///   3. Diagnostic line recovery: `RedactionMap::locate_view_line_col` maps PEM-collapsed
+///      view line 6 back to exact disk line 9.
+///   4. Inbound `replace_in_file` / `write_to_file`: restores placeholders (tolerating LLM
+///      whitespace/case drift such as `{{ moonleak_openai_api_key_1 }}`) back to local disk.
+///   5. Inbound LLM streaming: `StreamRestorer` restores placeholders split across 5-char chunks.
+///   6. Deferred multi-turn verification: AFTER later turns append new secrets to the shared
+///      session `Vault`, earlier turns' `RedactionMap`s still pass strict `ExactSnapshotVerified`.
 
 ///|
 struct PrivacyGuard {
@@ -41,7 +46,7 @@ fn PrivacyGuard::new() -> PrivacyGuard? {
 }
 
 ///|
-/// Outbound hook for `read_file` (Tool -> LLM + PostToolCall event log).
+/// Outbound hook for `read_file` (`rendered` tool result payload).
 fn PrivacyGuard::on_read_file(
   self : PrivacyGuard,
   path : String,
@@ -60,8 +65,6 @@ fn PrivacyGuard::on_read_file(
 
 ///|
 /// Outbound hook for `execute_command` receiving arbitrary chunked stdout.
-/// Buffers incomplete lines before scanning so secrets split across chunk
-/// boundaries are still detected & redacted cleanly.
 fn PrivacyGuard::on_execute_command_chunks(
   self : PrivacyGuard,
   chunks : Array[String],
@@ -70,7 +73,6 @@ fn PrivacyGuard::on_execute_command_chunks(
   let mut pending = ""
   for chunk in chunks {
     pending = pending + chunk
-    // Flush complete lines immediately
     while true {
       let nl = find_char(pending, '\n')
       if nl < 0 {
@@ -92,8 +94,7 @@ fn PrivacyGuard::on_execute_command_chunks(
 }
 
 ///|
-/// Map a 1-based line:col diagnostic reported by the LLM on a redacted file view
-/// back to the original disk line number.
+/// Map a 1-based line:col diagnostic reported on a redacted file view back to disk line.
 fn PrivacyGuard::map_view_line_to_disk(
   self : PrivacyGuard,
   path : String,
@@ -120,9 +121,7 @@ fn PrivacyGuard::map_view_line_to_disk(
 }
 
 ///|
-/// Inbound hook for `replace_in_file` / `write_to_file` (LLM -> Disk).
-/// Uses `Vault::restore` (which tolerates whitespace/case drift in placeholders)
-/// so AI-edited files write real credentials back to local disk cleanly.
+/// Inbound hook for `replace_in_file` / `write_to_file` (LLM -> Local Disk).
 fn PrivacyGuard::on_write_to_disk(
   self : PrivacyGuard,
   llm_content : String,
@@ -193,8 +192,7 @@ fn main {
     }
   }
 
-  let guard_opt = PrivacyGuard::new()
-  let pg = match guard_opt {
+  let pg = match PrivacyGuard::new() {
     Some(g) => g
     None => {
       println("PrivacyGuard init failed")
@@ -202,7 +200,7 @@ fn main {
     }
   }
 
-  // Dynamically construct realistic high-entropy synthetic workspace secrets
+  // Dynamically construct realistic high-entropy synthetic workspace credentials
   let oai = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
   let stripe = "sk_" + "live_" + "51H8xK2mN9pQ4rS7tV0wX3yZ6aB1cD4eF8gH2jK"
   let gh = "ghp_" + "7kL9mN2pQ4rS6tV8wX0yZ3aB5cD7eF9gH1jK"
@@ -221,7 +219,6 @@ fn main {
 
   let all_secrets = [oai, stripe, gh, aws, pem_body]
 
-  // Simulated local workspace disk
   let deploy_yaml_disk = "service: gateway\nopenai_key: " +
     oai +
     "\ntls_key: |\n  " +
@@ -240,29 +237,21 @@ fn main {
     aws +
     "\nHTTP/1.1 504 Gateway Timeout (timeout=30s)\n"
 
-  // Split command stdout into 17-byte chunks so BOTH `ghp_...` and `AKIA...`
-  // are sliced right across chunk boundaries!
+  // 17-byte chunks slice both `ghp_...` and `AKIA...` across chunk boundaries
   let cmd_chunks = split_fixed_chunks(cmd_stdout_raw, 17)
 
-  // =========================================================================
-  // (A) Stock Maria Baseline: raw tool outputs -> LLM + PostToolCall log
-  // =========================================================================
-  let baseline_llm_messages = deploy_yaml_disk +
+  // Single unredacted `rendered` tool output channel (modeled on `agent_tool.mbt:108-114`,
+  // where the same `rendered` string is emitted to both `PostToolCall` and `@ai.tool_message`)
+  let unredacted_rendered_channel = deploy_yaml_disk +
     "\n---\n" +
     app_json_disk +
     "\n---\n" +
     cmd_stdout_raw
-  let baseline_event_log = baseline_llm_messages
-  let baseline_llm_leaks = count_leaked_secrets(
-    baseline_llm_messages, all_secrets,
-  )
-  let baseline_event_leaks = count_leaked_secrets(
-    baseline_event_log, all_secrets,
+  let unredacted_secrets_present = count_leaked_secrets(
+    unredacted_rendered_channel, all_secrets,
   )
 
-  // =========================================================================
-  // (B) Maria + PrivacyGuard (5-turn debugging workflow)
-  // =========================================================================
+  // Synthetic 5-turn guarded workflow
   // Turn 1: `read_file("config/deploy.yaml")`
   let t1_view = pg.on_read_file("config/deploy.yaml", deploy_yaml_disk)
   // Turn 2: `read_file("config/app.json")`
@@ -270,16 +259,12 @@ fn main {
   // Turn 3: `execute_command("env && curl -v ...")` across 17-byte chunks
   let t3_view = pg.on_execute_command_chunks(cmd_chunks)
 
-  let guarded_llm_messages = t1_view + "\n---\n" + t2_view + "\n---\n" + t3_view
-  let guarded_event_log = guarded_llm_messages
-  let guarded_llm_leaks = count_leaked_secrets(
-    guarded_llm_messages, all_secrets,
-  )
-  let guarded_event_leaks = count_leaked_secrets(
-    guarded_event_log, all_secrets,
+  let guarded_rendered_channel = t1_view + "\n---\n" + t2_view + "\n---\n" + t3_view
+  let guarded_secrets_present = count_leaked_secrets(
+    guarded_rendered_channel, all_secrets,
   )
 
-  // Turn 4: LLM diagnoses `timeout: 30` on redacted view line 6 (disk line 9!)
+  // Turn 4: PEM-collapsed view line 6 maps back to exact disk line 9
   //   Original `deploy.yaml` lines:
   //     1: service: gateway
   //     2: openai_key: sk-proj-...
@@ -290,20 +275,13 @@ fn main {
   //     7:   [PEM END FOOTER]
   //     8: port: 443
   //     9: timeout: 30
-  //   Redacted view collapses 4-line PEM into 1 line, shifting `timeout: 30` to line 6!
-  let mapped_disk_line = pg.map_view_line_to_disk(
-    "config/deploy.yaml",
-    6,
-    1,
-    11,
-  )
-  let diag_line_mapped_ok = match mapped_disk_line {
+  let diag_line_mapped_ok = match
+    pg.map_view_line_to_disk("config/deploy.yaml", 6, 1, 11) {
     Some(9) => true
     _ => false
   }
 
-  // LLM emits `replace_in_file` for `config/deploy.yaml` updating timeout 30 -> 60,
-  // AND introduces realistic LLM drift (`{{ moonleak_openai_api_key_1 }}` with spaces + lowercase)
+  // LLM emits `replace_in_file` updating timeout 30 -> 60 with drifted placeholder casing/spaces
   let t4_llm_edit = t1_view
     .replace_all(old="timeout: 30", new="timeout: 60")
     .replace_all(
@@ -311,10 +289,6 @@ fn main {
       new="{{ moonleak_openai_api_key_1 }}",
     )
   let t4_disk_written = pg.on_write_to_disk(t4_llm_edit)
-  let expected_deploy_after = deploy_yaml_disk.replace_all(
-    old="timeout: 30",
-    new="timeout: 60",
-  )
   let t4_disk_restore_ok = t4_disk_written.contains(oai) &&
     t4_disk_written.contains(pem_body) &&
     t4_disk_written.contains("timeout: 60") &&
@@ -330,7 +304,7 @@ fn main {
   )
   let t5_disk_exact_ok = t5_disk_written == expected_app_after
 
-  // Bonus Turn 5b: LLM streams a final summary chunk-by-chunk (5-char chunks splitting placeholders)
+  // Turn 5b: 5-char chunked LLM response restoration via `StreamRestorer`
   let llm_stream_reply = "Updated timeout to 60s for {{MOONLEAK_OPENAI_API_KEY_1}} and verified {{MOONLEAK_STRIPE_SECRET_KEY_1}}."
   let (stream_restored, stream_count) = pg.restore_stream(
     split_fixed_chunks(llm_stream_reply, 5),
@@ -339,13 +313,33 @@ fn main {
     "Updated timeout to 60s for " + oai + " and verified " + stripe + "." &&
     stream_count == 2
 
-  // Verify shared placeholder reuse across `deploy.yaml` and `app.json`
+  // Deferred multi-turn verification: AFTER Turn 3 expanded `pg.vault` with `ghp_` & `AKIA`,
+  // Turn 1 (`deploy.yaml`) & Turn 2 (`app.json`) RedactionMaps still verify `ExactSnapshotVerified`!
+  let mut deferred_multiturn_verified = 0
+  let file_checks = [
+    ("config/deploy.yaml", deploy_yaml_disk, t1_view),
+    ("config/app.json", app_json_disk, t2_view),
+  ]
+  for item in file_checks {
+    let (path, orig, view) = item
+    match pg.maps.get(path) {
+      Some(rmap) =>
+        match rmap.restore_checked(view, pg.vault) {
+          Ok((restored, _, ExactSnapshotVerified)) =>
+            if restored == orig {
+              deferred_multiturn_verified = deferred_multiturn_verified + 1
+            }
+          _ => ()
+        }
+      None => ()
+    }
+  }
+
   let shared_placeholder_reused = t1_view.contains(
       "{{MOONLEAK_OPENAI_API_KEY_1}}",
     ) &&
     t2_view.contains("{{MOONLEAK_OPENAI_API_KEY_1}}")
 
-  // Optional export for external Python `json` + PyYAML 6.0.3 validation
   match export_dir {
     Some(dir) => {
       @fs.write_string_to_file(dir + "/maria_outbound__deploy.yaml", t1_view) catch {
@@ -363,22 +357,31 @@ fn main {
       @fs.write_string_to_file(dir + "/maria_disk__app.json", t5_disk_written) catch {
         _ => ()
       }
-      let _ = expected_deploy_after
     }
     None => ()
   }
 
   let report : Map[String, Json] = Map([])
+  report.set("mode", Json::string("standalone_contract_aligned_prototype"))
+  report.set("links_upstream_maria_directly", Json::boolean(false))
   report.set("moonleak_version", Json::string(@moonleak.version()))
   report.set("turns_executed", Json::number(5.0))
-  report.set("workspace_secrets_total", Json::number(all_secrets.length().to_double()))
-  report.set("baseline_llm_secrets_leaked", Json::number(baseline_llm_leaks.to_double()))
-  report.set("baseline_event_log_secrets_leaked", Json::number(baseline_event_leaks.to_double()))
-  report.set("guarded_llm_secrets_leaked", Json::number(guarded_llm_leaks.to_double()))
-  report.set("guarded_event_log_secrets_leaked", Json::number(guarded_event_leaks.to_double()))
+  report.set("synthetic_secrets_total", Json::number(all_secrets.length().to_double()))
+  report.set(
+    "unredacted_rendered_payload_secrets",
+    Json::number(unredacted_secrets_present.to_double()),
+  )
+  report.set(
+    "guarded_rendered_payload_secrets",
+    Json::number(guarded_secrets_present.to_double()),
+  )
   report.set("chunked_stdout_chunks", Json::number(cmd_chunks.length().to_double()))
   report.set("shared_vault_entries", Json::number(pg.vault.len().to_double()))
   report.set("shared_placeholder_reused", Json::boolean(shared_placeholder_reused))
+  report.set(
+    "deferred_multiturn_verified",
+    Json::number(deferred_multiturn_verified.to_double()),
+  )
   report.set("pem_view_line_6_mapped_to_disk_line_9", Json::boolean(diag_line_mapped_ok))
   report.set("drifted_replace_in_file_disk_restore_ok", Json::boolean(t4_disk_restore_ok))
   report.set("write_to_file_disk_exact_restore_ok", Json::boolean(t5_disk_exact_ok))
