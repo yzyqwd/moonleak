@@ -23,18 +23,24 @@ The harness automatically:
 - **Directory**: [`examples/integrations/moon_repomix_redactor/`](moon_repomix_redactor/)
 - **Verification Scope**: **Real end-to-end upstream execution**. Compiles directly against **`Delthin/moon_repomix@0.7.0`** and **`yzyqwd/moonleak@0.3.1`** from Mooncakes.io, materializes a 9-file synthetic repository on disk, loads `moon_repomix`'s bundled `tokenizer-o200k_base.tiktoken`, and executes the full `@repomix.pack(options, runtime)` pipeline twice (once on the unmodified repo, once on the MoonLeak-redacted repo with upstream security checks still enabled).
 - **Respecting Upstream Design Tradeoffs**: `Delthin/moon-repomix`'s `SECURITY.md` deliberately adopts a conservative fail-closed default (excluding entire files upon detection). This prototype evaluates an **opt-in** local redaction mode—leaving default whole-file exclusion intact—for users who want to retain structured YAML/JSON configs safely inside LLM context bundles.
-- **Measured Results** (9-file synthetic repo: 6 secret files, 10 unique raw secrets, 8 structured configs; Python 3.13.3 + PyYAML 6.0.3):
+- **Measured Results — End-to-End Full `@repomix.pack()` Comparison** (9-file synthetic repo: 6 secret files, 10 unique raw secrets, 8 structured configs):
 
-| Metric | Upstream `Delthin/moon_repomix@0.7.0` (`@repomix.pack()`, default) | Plain Redaction (`syntax=Plain`) | Opt-in `yzyqwd/moonleak@0.3.1` (`syntax=Auto`) + Full `@repomix.pack()` |
-| :--- | ---: | ---: | ---: |
-| Files Included in Final Packed Bundle | 5 / 9 (4 excluded with `SecurityFinding`) | — | **9 / 9 (0 skipped, 0 upstream findings)** |
-| Unique Raw Secrets Present in Final Bundle | 3 / 10 (`k8s/secret_b64.yaml`, `hf_`, `gsk_`) | 0 / 10 | **0 / 10** (verified externally on bundle text) |
-| Structured Configs Valid in PyYAML 6.0.3 & `json` | 2 / 8 safe-retained | 4 / 8 (4 YAML crashed!) | **8 / 8 (100%)** |
-| Clean File False Positives | 0 / 3 | 0 / 3 | **0 / 3** |
-| **Deferred Batch Restore** (final expanded shared `Vault`) | N/A | N/A | **9 / 9 (`ExactSnapshotVerified`)** |
-| Deferred AI-Edited Restore & Wrong-Vault Rejection | N/A | N/A | **`EditedBestEffort` OK · Wrong Vault Rejected** |
-| Cross-File Shared Placeholder & PEM Line Recovery | N/A | N/A | **Pass** (11 Vault entries; view line → orig line 8) |
-| Release Binary Median (2× full `pack()` + tokenizer + checks) | — | — | **165.83 ms** |
+| Metric | Upstream `Delthin/moon_repomix@0.7.0` (`@repomix.pack()`, default) | Opt-in `yzyqwd/moonleak@0.3.1` (`syntax=Auto`) + Full `@repomix.pack()` |
+| :--- | ---: | ---: |
+| Files Included in Final Packed Bundle | 5 / 9 (4 excluded with `SecurityFinding`) | **9 / 9 (0 skipped, 0 upstream findings)** |
+| Unique Raw Secrets Present in Final Bundle | 3 / 10 (`k8s/secret_b64.yaml`, `hf_`, `gsk_`) | **0 / 10** (verified externally on bundle text) |
+| Clean File False Positives | 0 / 3 | **0 / 3** |
+| **Deferred Batch Restore** (final expanded shared `Vault`) | N/A | **9 / 9 (`ExactSnapshotVerified`)** |
+| Deferred AI-Edited Restore & Wrong-Vault Rejection | N/A | **`EditedBestEffort` OK · Wrong Vault Rejected** |
+| Cross-File Shared Placeholder & PEM Line Recovery | N/A | **Pass** (11 Vault entries; view line → orig line 8) |
+| Release Binary Median (2× full `pack()` + tokenizer + checks) | — | **165.83 ms** |
+
+- **Separate External-Parser Check — Plain vs. Syntax-Preserving Redaction** (8 redacted configs parsed directly by Python 3.13.3 `json` + PyYAML 6.0.3; note: the `syntax=Plain` baseline is evaluated only on parser validity and is *not* run through a third `@repomix.pack()` pass):
+
+| Parser Verification Metric | Plain Redaction (`syntax=Plain`) | MoonLeak Syntax-Preserving (`syntax=Auto`) |
+| :--- | ---: | ---: |
+| Structured Configs Valid & Type-Safe in PyYAML 6.0.3 & `json` | 4 / 8 (4 unquoted YAML crashed with `found unhashable key`) | **8 / 8 (100%)** |
+| External Zero-Leak Residuals Across All 8 Exported Configs | 0 | **0** |
 
 ---
 
