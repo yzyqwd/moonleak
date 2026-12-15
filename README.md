@@ -132,23 +132,28 @@ moon run cmd/cli -- rules --pii
 >
 > **Security Note & Known Limitation (`restore` without `--map`)**: Always pass `--map <map.json>` whenever you need verified Vault-to-document binding or `--delete-vault`. Without `--map`, two different files sharing the exact same redacted template (e.g. `{"owner":"{{MOONLEAK_PII_EMAIL_1}}","timeout":30}`) cannot be distinguished by placeholder IDs alone — MoonLeak strictly blocks `--delete-vault` in mapless and AI-edited best-effort modes to prevent vault loss, and reserves automatic vault deletion strictly for cryptographically verified `--map` exact-snapshot restores. Similarly, `moonleak repro` requires explicit `--expect-sig <regex>` by default (`--auto-sig` is experimental).
 
-### Library Usage (MoonBit)
+### Library Usage (MoonBit — Single Import via Mooncakes)
+
+```bash
+moon add yzyqwd/moonleak
+```
+
+Add `"yzyqwd/moonleak"` to your `moon.pkg` — all core types and one-line helpers are exported at the root package:
 
 ```moonbit
+// 1. One-line secret check & syntax-preserving redaction (auto-detects JSON/YAML)
+if @moonleak.has_secrets(raw_yaml, file="cfg.yaml") {
+  let (redacted, vault, rmap) = @moonleak.redact_with_map(raw_yaml, file="cfg.yaml")
+  let outcome = rmap.locate_view_line_col(8, 12, 8, 19, encoding=Utf16, view_text=Some(redacted))
+  let restored = rmap.restore(redacted, vault) // 100% byte-for-byte lossless
+}
+
+// 2. High-throughput reusable Engine (shared session Vault + per-file RedactionMap)
 let engine = @moonleak.Engine::default(include_pii=true)
-
-// 1. Scan text and export OASIS SARIF 2.1.0
-let findings = engine.scan(raw_log, file="incident.log")
-let sarif = engine.report(findings, format=Sarif)
-
-// 2. Syntax-preserving redaction + bidirectional diagnostic coordinate mapping
-let (redacted, vault, rmap) = engine.redact_with_map(raw_yaml, file="cfg.yaml", syntax=Auto)
-let outcome = rmap.locate_view_line_col(8, 12, 8, 19, encoding=Utf16, view_text=Some(redacted))
-let restored = rmap.restore(redacted, vault) // 100% byte-for-byte lossless
-
-// 3. Input-side streaming redaction for JSONL / log pipes + streaming restoration
-let sr = engine.stream_redactor()
-let safe_chunk = sr.push(incoming_chunk) + sr.finish()
+let vault = @moonleak.Vault::new()
+let (safe_a, map_a) = engine.redact_with_vault_and_map(file_a, vault, file="a.yaml")
+let (safe_b, map_b) = engine.redact_with_vault_and_map(file_b, vault, file="b.json")
+let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sarif)
 ```
 
 ---
@@ -176,7 +181,7 @@ let safe_chunk = sr.push(incoming_chunk) + sr.finish()
 | AC Prefilter Ablation (`256 KB` clean / dirty) | **106.7x** (`24.4 ms` vs `2,607 ms`) / **70.7x** (`38.2 ms` vs `2,703 ms`) | — |
 | Wasm-GC Core Size (`cmd/wasm`) | **134.7 KB gzip-9** (`364.6 KB` raw, includes full SourceMap & 0 non-string imports) | Not supported |
 | Wasm-GC In-Process Latency (`100 KB`) | **2.0 ms** scan (`46.3 MB/s`) · **2.7 ms** redact · **0.32 ms** 100-chunk stream restore | Not supported |
-| Dual-Target Test Suite (`wasm-gc` & `native`) | **257 / 257 passing** (unit + catalog + crypto + sourcemap + repro + streaming + property tests) | — |
+| Dual-Target Test Suite (`wasm-gc` & `native`) | **258 / 258 passing** (unit + catalog + crypto + sourcemap + repro + streaming + property tests) | — |
 | Formal Verification (`moon prove` + Z3 in CI) | **12 / 12 goals proved** (`src/sourcemap/core`: round-trip, length, binary-search prune, quote shift, boundary safety) | — |
 
 ### Independent External-Parser & Coordinate-Mapping Verification

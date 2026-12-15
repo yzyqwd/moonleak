@@ -4,6 +4,14 @@ All notable changes to **MoonLeak** are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Simplified Single-Import Public API (`yzyqwd/moonleak`)**:
+  - Re-exported all core public types (`Finding`, `Vault`, `RedactionMap`, `SyntaxMode`, `Encoding`, `MapOutcome`, `RestoreVerification`, `RedactStrategy`, `RedactPolicy`, `StreamRestorer`, `ReportFormat`, `ScanOptions`, `ReproReport`, etc.) at the root package via `pub using` so downstream MoonBit projects only need a single `import { "yzyqwd/moonleak" }` entry.
+  - Added zero-boilerplate top-level helpers (`scan`, `has_secrets`, `scan_diff`, `redact`, `redact_with_map`) backed by lazily cached default engines.
+  - Added `Engine::redact_with_vault_and_map` for multi-file packagers (e.g. Repomix) and multi-turn AI coding agents (e.g. Maria) that share one session `Vault` while keeping per-file bidirectional `RedactionMap` traceability.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

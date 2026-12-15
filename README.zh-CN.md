@@ -132,23 +132,28 @@ moon run cmd/cli -- rules --pii
 >
 > **安全说明与已知限制（无 `--map` 恢复）**：凡是需要可靠校验 Vault 归属或启用 `--delete-vault` 的恢复操作，**应始终同时携带 `--map <map.json>`**。不提供 `--map` 时，两份模板完全相同的脱敏文件（如 `{"owner":"{{MOONLEAK_PII_EMAIL_1}}","timeout":30}`）无法仅凭占位符编号区分归属——MoonLeak 已在无 `--map` 与 AI 编辑尽力恢复模式下严格禁用 `--delete-vault` 避免误删 Vault，仅在携带 `--map` 且通过原文摘要完整验证时才允许自动销毁 Vault。此外，`moonleak repro` 首版默认强制要求显式 `--expect-sig <regex>`，自动签名仅通过 `--auto-sig` 作为实验能力提供。
 
-### MoonBit 库调用
+### MoonBit 库调用（Mooncakes 单 import 极简接入）
+
+```bash
+moon add yzyqwd/moonleak
+```
+
+在 `moon.pkg` 中仅需引入 `"yzyqwd/moonleak"` 即可直接使用全部核心类型与一行式顶层 API：
 
 ```moonbit
+// 1. 一行式检测 + 语法保持脱敏（默认自动识别 JSON/YAML）+ 双向坐标溯源
+if @moonleak.has_secrets(raw_yaml, file="cfg.yaml") {
+  let (redacted, vault, rmap) = @moonleak.redact_with_map(raw_yaml, file="cfg.yaml")
+  let outcome = rmap.locate_view_line_col(8, 12, 8, 19, encoding=Utf16, view_text=Some(redacted))
+  let restored = rmap.restore(redacted, vault) // 100% 字节级无损
+}
+
+// 2. 高吞吐复用 Engine（多文件/多轮会话共享 Vault + 逐文件保留 RedactionMap）
 let engine = @moonleak.Engine::default(include_pii=true)
-
-// 1. 扫描敏感凭证并导出标准 SARIF 2.1.0
-let findings = engine.scan(raw_log, file="incident.log")
-let sarif = engine.report(findings, format=Sarif)
-
-// 2. 语法保持脱敏 + 双向坐标溯源 + 无损还原
-let (redacted, vault, rmap) = engine.redact_with_map(raw_yaml, file="cfg.yaml", syntax=Auto)
-let outcome = rmap.locate_view_line_col(8, 12, 8, 19, encoding=Utf16, view_text=Some(redacted))
-let restored = rmap.restore(redacted, vault) // 100% 字节级无损
-
-// 3. 输入侧流式脱敏（JSONL / 实时日志管道）
-let sr = engine.stream_redactor()
-let safe_stream = sr.push(incoming_chunk) + sr.finish()
+let vault = @moonleak.Vault::new()
+let (safe_a, map_a) = engine.redact_with_vault_and_map(file_a, vault, file="a.yaml")
+let (safe_b, map_b) = engine.redact_with_vault_and_map(file_b, vault, file="b.json")
+let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sarif)
 ```
 
 ---
@@ -176,7 +181,7 @@ let safe_stream = sr.push(incoming_chunk) + sr.finish()
 | AC 预过滤消融（`256 KB` 干净 / 脏） | **106.7×**（`24.4 ms` vs `2,607 ms`）/ **70.7×**（`38.2 ms` vs `2,703 ms`） | — |
 | 核心 Wasm-GC 体积（`cmd/wasm`） | **134.7 KB gzip-9**（原始 `364.6 KB`，含完整 SourceMap 与 0 非字符串导入） | 不支持 WASM |
 | Wasm-GC 核内热延迟（`100 KB`） | **2.0 ms** 扫描（`46.3 MB/s`）· **2.7 ms** 脱敏 · **0.32 ms** 100-chunk 流式还原 | 不支持 WASM |
-| 双后端自动化测试（`wasm-gc` & `native`） | **257 / 257 全绿**（单测 + 44 规则对拍 + 加密 + 坐标映射 + 保故障复现 + 流式 + 属性测试） | — |
+| 双后端自动化测试（`wasm-gc` & `native`） | **258 / 258 全绿**（单测 + 44 规则对拍 + 加密 + 坐标映射 + 保故障复现 + 流式 + 属性测试） | — |
 | 形式化验证（CI 中 `moon prove` + Z3） | **12 / 12 goals proved**（`src/sourcemap/core`：往返、保长、二分左剪枝、引号偏移、边界零错位） | — |
 
 ### 独立外部解析器与双向坐标溯源验证

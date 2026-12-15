@@ -1,6 +1,6 @@
 ///|
 test "version returns semver string" {
-  assert_eq(@moonleak.version(), "0.2.0")
+  assert_eq(@moonleak.version(), "0.3.0")
 }
 
 ///|
@@ -172,4 +172,59 @@ test "engine strict structural validation rejects fake github token and keeps va
   let findings = engine.scan("A=" + valid_gh + "\nB=" + fake_gh)
   assert_eq(findings.length(), 1)
   assert_eq(findings[0].secret, valid_gh)
+}
+
+///|
+test "single-import root API: scan, has_secrets, redact, redact_with_map, and shared-vault multi-file map" {
+  let key = "sk-proj-" + "9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4"
+  let yaml_cfg = "api_key: " + key + "\nport: 8080\n"
+  let clean_cfg = "port: 8080\nmode: prod\n"
+
+  // Zero-boilerplate top-level helpers using only `@moonleak`
+  assert_true(@moonleak.has_secrets(yaml_cfg, file="cfg.yaml"))
+  assert_false(@moonleak.has_secrets(clean_cfg, file="clean.yaml"))
+  let hits : Array[@moonleak.Finding] = @moonleak.scan(
+    yaml_cfg,
+    file="cfg.yaml",
+  )
+  assert_eq(hits.length(), 1)
+
+  let (red_plain, v1) = @moonleak.redact(yaml_cfg, file="cfg.yaml")
+  assert_false(red_plain.contains(key))
+  assert_eq(v1.restore(red_plain), yaml_cfg)
+
+  let (red_yaml, v2, rmap) = @moonleak.redact_with_map(
+    yaml_cfg,
+    file="cfg.yaml",
+  )
+  // Auto syntax detection quotes YAML placeholder and preserves lossless restore
+  assert_true(red_yaml.contains("\"{{MOONLEAK_OPENAI_API_KEY_1}}\""))
+  match rmap.restore_checked(red_yaml, v2) {
+    Ok((restored, cnt, ExactSnapshotVerified)) => {
+      assert_eq(restored, yaml_cfg)
+      assert_eq(cnt, 1)
+    }
+    _ => fail("expected ExactSnapshotVerified via single-import root API")
+  }
+
+  // Multi-file shared Vault + per-file RedactionMap (for Repomix / Maria integrations)
+  let engine = @moonleak.Engine::default(include_pii=true)
+  let shared_vault = @moonleak.Vault::new()
+  let (view_a, map_a) = engine.redact_with_vault_and_map(
+    yaml_cfg,
+    shared_vault,
+    file="a.yaml",
+  )
+  let doc_b = "{\"key\":\"" + key + "\",\"owner\":\"ops@acme.test\"}\n"
+  let (view_b, map_b) = engine.redact_with_vault_and_map(
+    doc_b,
+    shared_vault,
+    file="b.json",
+  )
+  // Same secret reuses identical placeholder across both files
+  assert_true(view_a.contains("{{MOONLEAK_OPENAI_API_KEY_1}}"))
+  assert_true(view_b.contains("{{MOONLEAK_OPENAI_API_KEY_1}}"))
+  assert_true(view_b.contains("{{MOONLEAK_PII_EMAIL_1}}"))
+  assert_eq(map_a.restore(view_a, shared_vault), yaml_cfg)
+  assert_eq(map_b.restore(view_b, shared_vault), doc_b)
 }

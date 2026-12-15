@@ -1,6 +1,6 @@
 ///|
 test "wasm bridge: version and built-in rule counts" {
-  assert_eq(@wasm.version(), "0.2.0")
+  assert_eq(@wasm.version(), "0.3.0")
   assert_eq(@wasm.rule_count(false), 40)
   assert_eq(@wasm.rule_count(true), 44)
 }

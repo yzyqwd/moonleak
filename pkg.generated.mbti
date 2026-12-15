@@ -12,6 +12,16 @@ import {
 }
 
 // Values
+pub fn has_secrets(String, file? : String, include_pii? : Bool) -> Bool
+
+pub fn redact(String, file? : String, include_pii? : Bool, strategy? : @vault.RedactStrategy) -> (String, @vault.Vault)
+
+pub fn redact_with_map(String, file? : String, include_pii? : Bool, strategy? : @vault.RedactStrategy, syntax? : @sourcemap.SyntaxMode) -> (String, @vault.Vault, @sourcemap.RedactionMap)
+
+pub fn scan(String, file? : String, include_pii? : Bool) -> Array[@scanner.Finding]
+
+pub fn scan_diff(String, include_pii? : Bool) -> Array[@scanner.Finding]
+
 pub fn version() -> String
 
 // Errors
@@ -28,6 +38,7 @@ pub fn Engine::redact(Self, String, file? : String, strategy? : @vault.RedactStr
 pub fn Engine::redact_with_map(Self, String, file? : String, strategy? : @vault.RedactStrategy, syntax? : @sourcemap.SyntaxMode) -> (String, @vault.Vault, @sourcemap.RedactionMap)
 pub fn Engine::redact_with_policy(Self, String, @vault.RedactPolicy, file? : String) -> (String, @vault.Vault)
 pub fn Engine::redact_with_vault(Self, String, @vault.Vault, file? : String) -> String
+pub fn Engine::redact_with_vault_and_map(Self, String, @vault.Vault, file? : String, syntax? : @sourcemap.SyntaxMode) -> (String, @sourcemap.RedactionMap)
 pub fn Engine::report(Self, Array[@scanner.Finding], format? : @reporter.ReportFormat, color? : Bool, redact_secret? : Bool) -> String
 pub fn Engine::rule_count(Self) -> Int32
 pub fn Engine::ruleset(Self) -> @rules.CompiledRuleset
@@ -66,5 +77,54 @@ pub fn StreamRedactor::rejected_count(Self) -> Int32
 pub fn StreamRedactor::vault(Self) -> @vault.Vault
 
 // Type aliases
+pub using @rules {type CompiledRuleset}
+
+pub using @sourcemap {type Encoding}
+
+pub using @scanner {type Finding}
+
+pub using @sourcemap {type MapOutcome}
+
+pub using @repro {type OracleResult}
+
+pub using @vault {type RedactPolicy}
+
+pub using @vault {type RedactStrategy}
+
+pub using @sourcemap {type RedactionMap}
+
+pub using @repro {type RelationKind}
+
+pub using @reporter {type ReportFormat}
+
+pub using @repro {type ReproOptions}
+
+pub using @repro {type ReproReport}
+
+pub using @repro {type ReproStatus}
+
+pub using @sourcemap {type RestoreVerification}
+
+pub using @rules {type RuleCategory}
+
+pub using @rules {type RuleError}
+
+pub using @scanner {type ScanOptions}
+
+pub using @rules {type Severity}
+
+pub using @sourcemap {type SourceMapError}
+
+pub using @vault {type StreamRestorer}
+
+pub using @sourcemap {type SyntaxMode}
+
+pub using @sourcemap {type TextSpan}
+
+pub using @vault {type Vault}
+
+pub using @vault {type VaultEntry}
+
+pub using @vault {type VaultError}
 
 // Traits

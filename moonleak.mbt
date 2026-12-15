@@ -1,7 +1,140 @@
 ///|
+/// Re-exported core types so downstream projects only need a single
+/// `import { "yzyqwd/moonleak" }` entry in `moon.pkg`.
+pub using @rules {
+  type RuleError,
+  type RuleCategory,
+  type Severity,
+  type CompiledRuleset,
+}
+
+///|
+pub using @scanner {type Finding, type ScanOptions}
+
+///|
+pub using @vault {
+  type Vault,
+  type VaultEntry,
+  type VaultError,
+  type RedactStrategy,
+  type RedactPolicy,
+  type StreamRestorer,
+}
+
+///|
+pub using @sourcemap {
+  type RedactionMap,
+  type SyntaxMode,
+  type Encoding,
+  type TextSpan,
+  type MapOutcome,
+  type RestoreVerification,
+  type SourceMapError,
+}
+
+///|
+pub using @reporter {type ReportFormat}
+
+///|
+pub using @repro {
+  type RelationKind,
+  type OracleResult,
+  type ReproOptions,
+  type ReproStatus,
+  type ReproReport,
+}
+
+///|
 /// Return the current MoonLeak library version.
 pub fn version() -> String {
-  "0.2.0"
+  "0.3.0"
+}
+
+///|
+/// Lazily cached default engines backing the zero-boilerplate top-level helpers
+/// (`scan`, `has_secrets`, `redact`, `redact_with_map`) so repeated calls avoid
+/// recompiling the built-in ruleset.
+let cached_default_cred : Ref[Engine?] = { val: None, }
+
+///|
+let cached_default_pii : Ref[Engine?] = { val: None, }
+
+///|
+fn get_cached_engine(include_pii : Bool) -> Engine {
+  let slot = if include_pii { cached_default_pii } else { cached_default_cred }
+  match slot.val {
+    Some(eng) => eng
+    None => {
+      let eng = Engine::default(include_pii~) catch {
+        err =>
+          abort(
+            "MoonLeak built-in ruleset initialization failed: " + err.message(),
+          )
+      }
+      slot.val = Some(eng)
+      eng
+    }
+  }
+}
+
+///|
+/// One-line convenience API: scan `content` using the cached built-in ruleset
+/// (40 credential rules, or 44 with `include_pii=true`).
+pub fn scan(
+  content : String,
+  file~ : String = "<memory>",
+  include_pii~ : Bool = false,
+) -> Array[Finding] {
+  get_cached_engine(include_pii).scan(content, file~)
+}
+
+///|
+/// One-line convenience API: return `true` iff `content` contains any detected secret (or PII).
+pub fn has_secrets(
+  content : String,
+  file~ : String = "<memory>",
+  include_pii~ : Bool = false,
+) -> Bool {
+  scan(content, file~, include_pii~).length() > 0
+}
+
+///|
+/// One-line convenience API: scan a Git Unified Diff string (added lines only).
+pub fn scan_diff(
+  diff_text : String,
+  include_pii~ : Bool = false,
+) -> Array[Finding] {
+  get_cached_engine(include_pii).scan_diff(diff_text)
+}
+
+///|
+/// One-line convenience API: redact secrets in `text` into a fresh reversible `Vault`.
+pub fn redact(
+  text : String,
+  file~ : String = "<memory>",
+  include_pii~ : Bool = false,
+  strategy~ : RedactStrategy = Placeholder,
+) -> (String, Vault) {
+  get_cached_engine(include_pii).redact(text, file~, strategy~)
+}
+
+///|
+/// One-line convenience API: syntax-preserving redaction (`syntax=Auto` by default)
+/// returning `(redacted_text, vault, redaction_map)` for lossless restore and
+/// UTF-8/UTF-16 bidirectional diagnostic coordinate mapping.
+pub fn redact_with_map(
+  text : String,
+  file~ : String = "<memory>",
+  include_pii~ : Bool = false,
+  strategy~ : RedactStrategy = Placeholder,
+  syntax~ : SyntaxMode = Auto,
+) -> (String, Vault, RedactionMap) {
+  get_cached_engine(include_pii).redact_with_map(
+    text,
+    file~,
+    strategy~,
+    syntax~,
+  )
 }
 
 ///|
@@ -136,6 +269,22 @@ pub fn Engine::redact_with_map(
     file~,
   )
   (redacted, vault, map)
+}
+
+///|
+/// Scan `text` and perform syntax-preserving redaction into an **existing** shared `Vault`
+/// while building a per-file bidirectional `RedactionMap`. Ideal for multi-file packagers
+/// (e.g. Repomix) and multi-turn AI coding agents (e.g. Maria) that share one session Vault
+/// across files/tool calls while preserving per-file coordinate traceability.
+pub fn Engine::redact_with_vault_and_map(
+  self : Engine,
+  text : String,
+  vault : Vault,
+  file~ : String = "<memory>",
+  syntax~ : SyntaxMode = Auto,
+) -> (String, RedactionMap) {
+  let findings = self.scanner.scan(text, file~)
+  @sourcemap.redact_with_map(text, findings, vault, syntax~, file~)
 }
 
 ///|
