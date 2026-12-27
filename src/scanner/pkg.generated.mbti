@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "yzyqwd/moonleak/src/scanner"
 
 import {
@@ -60,9 +60,7 @@ pub(all) struct ScanOptions {
 }
 pub fn ScanOptions::default() -> Self
 
-pub struct Scanner {
-  // private fields
-}
+type Scanner
 pub fn Scanner::default(include_pii? : Bool, options? : ScanOptions) -> Self raise @rules.RuleError
 pub fn Scanner::new(@rules.CompiledRuleset, options? : ScanOptions) -> Self
 pub fn Scanner::ruleset(Self) -> @rules.CompiledRuleset

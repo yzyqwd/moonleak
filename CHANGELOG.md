@@ -4,6 +4,13 @@ All notable changes to **MoonLeak** are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+### Fixed
+- **MoonBit `moonc v1.0.0-rc3` Compatibility**:
+  - Updated all abstract public structs with private-only fields (`Engine`, `Automaton`, `Scanner`, `Vault`, `StreamRestorer`) to idiomatic `struct` syntax, resolving `moonc v1.0.0-rc3` warning `[0102]` (`pub_struct_all_private`) with zero warnings under `moon check --deny-warn`.
+  - Regenerated all `.mbti` interface files and verified full dual-target tests (`259/259`), `moon prove` + Z3 (`12/12`), external parser / `repro` / integration verification suites, and `wasm-gc` Playground core on `moonc v1.0.0-rc3+59b6157b9`.
+
 ## [0.3.1] - 2026-12-15
 
 ### Fixed

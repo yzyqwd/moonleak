@@ -3,13 +3,13 @@
 /// Buffers only the minimal prefix needed when a `{{MOONLEAK_...}}` token or
 /// multi-byte UTF-8 / UTF-16 surrogate pair is split across arbitrary chunks,
 /// emitting all safe text immediately with Fail-Open semantics.
-pub struct StreamRestorer {
-  priv vault : Vault
-  priv mut pending : String
-  priv mut high_surrogate : Int32
-  priv utf8_carry : Array[Byte]
-  priv mut restored : Int32
-  priv mut closed : Bool
+struct StreamRestorer {
+  vault : Vault
+  mut pending : String
+  mut high_surrogate : Int32
+  utf8_carry : Array[Byte]
+  mut restored : Int32
+  mut closed : Bool
 }
 
 ///|

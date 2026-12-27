@@ -146,7 +146,7 @@ pub fn format_json(
 
   let root : Map[String, Json] = Map([])
   root.set("tool", Json::string("moonleak"))
-  root.set("version", Json::string("0.3.1"))
+  root.set("version", Json::string("0.3.2"))
   root.set("summary", Json::object(summary))
   root.set("findings", Json::array(items))
   Json::object(root).stringify(indent=2)
@@ -282,7 +282,7 @@ pub fn format_sarif(
   }
   let driver : Map[String, Json] = Map([])
   driver.set("name", Json::string("MoonLeak"))
-  driver.set("version", Json::string("0.3.1"))
+  driver.set("version", Json::string("0.3.2"))
   driver.set(
     "informationUri",
     Json::string("https://github.com/yzyqwd/moonleak"),

@@ -55,13 +55,13 @@ pub fn ScanOptions::default() -> ScanOptions {
 /// Multi-stage secret scanner combining Aho-Corasick pre-filtering,
 /// windowed linear-time regex matching, Shannon entropy verification,
 /// placeholder filtering, and Gitleaks-style allowlists.
-pub struct Scanner {
-  priv ruleset : @rules.CompiledRuleset
-  priv ac : @ac.Automaton
-  priv keyword_to_rules : Array[Array[Int32]]
-  priv always_run_rules : Array[Int32]
-  priv path_only_rules : Array[Int32]
-  priv options : ScanOptions
+struct Scanner {
+  ruleset : @rules.CompiledRuleset
+  ac : @ac.Automaton
+  keyword_to_rules : Array[Array[Int32]]
+  always_run_rules : Array[Int32]
+  path_only_rules : Array[Int32]
+  options : ScanOptions
 }
 
 ///|

@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "yzyqwd/moonleak"
 
 import {
@@ -27,9 +27,7 @@ pub fn version() -> String
 // Errors
 
 // Types and methods
-pub struct Engine {
-  // private fields
-}
+type Engine
 pub fn Engine::default(include_pii? : Bool, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError
 pub fn Engine::from_ruleset(@rules.CompiledRuleset, options? : @scanner.ScanOptions) -> Self
 pub fn Engine::from_toml(String, options? : @scanner.ScanOptions) -> Self raise @rules.RuleError

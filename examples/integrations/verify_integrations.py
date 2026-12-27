@@ -3,11 +3,11 @@
 ecosystem integration prototypes:
   1. `moon_repomix_redactor` — runs the REAL upstream `Delthin/moon_repomix@0.7.0`
      full `@repomix.pack()` pipeline against a materialized 9-file repo, comparing
-     upstream default packing vs MoonLeak (`yzyqwd/moonleak@0.3.1`) syntax-preserving
+     upstream default packing vs MoonLeak (`yzyqwd/moonleak@0.3.2`) syntax-preserving
      redaction + full `@repomix.pack()` + deferred batch restore.
   2. `maria_privacy_guard` — standalone contract-aligned middleware prototype modeled
      after `moonbitlang/maria` `Agent::execute_tool` (`agent/agent_tool.mbt:80-115`),
-     consuming published `yzyqwd/moonleak@0.3.1` (does NOT link upstream Maria binary).
+     consuming published `yzyqwd/moonleak@0.3.2` (does NOT link upstream Maria binary).
 
 Performs independent Python `json` + PyYAML validation, final packed bundle leak
 auditing, deferred batch restore assertions, disk-restore structural checks, and
@@ -140,7 +140,7 @@ def verify_repomix() -> dict[str, object]:
         report = json.loads(proc.stdout)
 
         # Core quantitative assertions on REAL upstream `@repomix.pack()` output
-        assert report["moonleak_version"] == "0.3.1", report
+        assert report["moonleak_version"] == "0.3.2", report
         assert report["upstream_repomix_version"] == "0.7.0", report
         assert report["total_files"] == 9, report
         assert report["upstream_pack_files_included"] == 5, report
@@ -231,7 +231,7 @@ def verify_maria() -> dict[str, object]:
 
         assert report["mode"] == "standalone_contract_aligned_prototype", report
         assert report["links_upstream_maria_directly"] is False, report
-        assert report["moonleak_version"] == "0.3.1", report
+        assert report["moonleak_version"] == "0.3.2", report
         assert report["unredacted_rendered_payload_secrets"] == 5, report
         assert report["guarded_rendered_payload_secrets"] == 0, report
         assert report["deferred_multiturn_verified"] == 2, report
@@ -291,7 +291,7 @@ def verify_maria() -> dict[str, object]:
 def main() -> None:
     print(f"Python {sys.version.split()[0]} | PyYAML {yaml.__version__}")
     print("=" * 76)
-    print("[1/2] Verifying Prototype 1: REAL Delthin/moon-repomix@0.7.0 pack() vs yzyqwd/moonleak@0.3.1 ...")
+    print("[1/2] Verifying Prototype 1: REAL Delthin/moon-repomix@0.7.0 pack() vs yzyqwd/moonleak@0.3.2 ...")
     repomix_res = verify_repomix()
     rep = repomix_res["report"]
     print(
@@ -303,7 +303,7 @@ def main() -> None:
         f" | release median: {repomix_res['release_median_ms']} ms"
     )
 
-    print("[2/2] Verifying Prototype 2: Contract-aligned Maria PrivacyGuard (yzyqwd/moonleak@0.3.1) ...")
+    print("[2/2] Verifying Prototype 2: Contract-aligned Maria PrivacyGuard (yzyqwd/moonleak@0.3.2) ...")
     maria_res = verify_maria()
     mrep = maria_res["report"]
     print(

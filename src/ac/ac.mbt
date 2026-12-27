@@ -25,14 +25,14 @@ fn BuildNode::new() -> BuildNode {
 /// Uses a precomputed flat ASCII-128 DFA transition table for O(1) per-character
 /// transitions without hash lookups or failure-link loops, with a fallback map
 /// for non-ASCII Unicode keywords.
-pub struct Automaton {
-  priv ascii_next : FixedArray[Int32]
-  priv outputs : Array[Array[Int32]]
-  priv non_ascii_children : Array[Map[Int32, Int32]]
-  priv fail : FixedArray[Int32]
-  priv has_non_ascii : Bool
-  priv state_count : Int32
-  priv pattern_lens : Array[Int32]
+struct Automaton {
+  ascii_next : FixedArray[Int32]
+  outputs : Array[Array[Int32]]
+  non_ascii_children : Array[Map[Int32, Int32]]
+  fail : FixedArray[Int32]
+  has_non_ascii : Bool
+  state_count : Int32
+  pattern_lens : Array[Int32]
 }
 
 ///|

@@ -5,7 +5,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [Changelog](CHANGELOG.md) | [**Live Zero-Upload WASM Playground ↗**](https://yzyqwd.github.io/moonleak/)
 
 [![CI](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml/badge.svg)](https://github.com/yzyqwd/moonleak/actions/workflows/ci.yml)
-[![Mooncakes](https://img.shields.io/badge/mooncakes-yzyqwd%2Fmoonleak%20v0.3.1-orange.svg)](https://mooncakes.io/docs/yzyqwd/moonleak)
+[![Mooncakes](https://img.shields.io/badge/mooncakes-yzyqwd%2Fmoonleak%20v0.3.2-orange.svg)](https://mooncakes.io/docs/yzyqwd/moonleak)
 [![Playground](https://github.com/yzyqwd/moonleak/actions/workflows/pages.yml/badge.svg)](https://yzyqwd.github.io/moonleak/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Language](https://img.shields.io/badge/language-MoonBit-purple.svg)](https://www.moonbitlang.com/)
@@ -33,7 +33,7 @@ Modern developers and AI agents face three converging privacy & engineering risk
   - Enforces **strict failure-signature matching** (never exit-code only), repeated-run **flaky-oracle rejection**, and **two-layer zero-residual privacy auditing** before exporting a standalone clean-room reproducer.
 - **Hardened Reversible AI Vault & Dual-Side Streaming (`StreamRedactor` / `StreamRestorer`)**: Line-framed & PEM-block-aware input streaming (`StreamRedactor` with strict overlong rejection `LineTooLong`/`BlockTooLong` so truncated fragments never leak raw), arbitrary-chunk SSE output restoration (`StreamRestorer`) with tolerant LLM drift normalization, and encrypted-at-rest CLI vaults (`MOONLEAK_VAULT_KEY` via PBKDF2-HMAC-SHA256 + ChaCha20 + HMAC-SHA256, mode `0600`, `--delete-vault`).
 - **SARIF 2.1.0 & Native CLI**: Single-binary scanner (`scan` / `diff` / `redact` / `locate` / `repro` / `restore` / `rules` / `demo`), `libgit2`-free Git Unified Diff `stdin` pipes, pre-commit hooks, and GitHub Code Scanning integration.
-- **Zero-Upload Browser WASM Playground**: `134.9 KB` gzipped `wasm-gc` core (`0` external requests) running 100% locally in the browser with **dual-pane synchronized diagnostic highlighting**, syntax-preserving YAML/JSON redaction, and live streaming restoration.
+- **Zero-Upload Browser WASM Playground**: `136.0 KB` gzipped `wasm-gc` core (`0` external requests) running 100% locally in the browser with **dual-pane synchronized diagnostic highlighting**, syntax-preserving YAML/JSON redaction, and live streaming restoration.
 
 ---
 
@@ -181,7 +181,7 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 | 240-Fixture Parity (built-in 40 rules) | **100.00% Recall** (`120/120`) · **0.00% FPR** (`0/120`) · **F1 100.00%** | — |
 | 240-Fixture Parity (shared 222 `gitleaks.toml`) | **76.67% Recall** (`92/120`, 100% category parity) · **0.83% FPR** (`1/120`) | 76.67% Recall (`92/120`) · 3.33% FPR (`4/120`) |
 | AC Prefilter Ablation (`256 KB` clean / dirty) | **106.7x** (`24.4 ms` vs `2,607 ms`) / **70.7x** (`38.2 ms` vs `2,703 ms`) | — |
-| Wasm-GC Core Size (`cmd/wasm`) | **134.9 KB gzip-9** (`365.4 KB` raw, includes full SourceMap & 0 non-string imports) | Not supported |
+| Wasm-GC Core Size (`cmd/wasm`) | **136.0 KB gzip-9** (`367.1 KB` raw, includes full SourceMap & 0 non-string imports) | Not supported |
 | Wasm-GC In-Process Latency (`100 KB`) | **2.0 ms** scan (`46.3 MB/s`) · **2.7 ms** redact · **0.32 ms** 100-chunk stream restore | Not supported |
 | Dual-Target Test Suite (`wasm-gc` & `native`) | **259 / 259 passing** (unit + catalog + crypto + sourcemap + deferred shared-vault + repro + streaming + property tests) | — |
 | Formal Verification (`moon prove` + Z3 in CI) | **12 / 12 goals proved** (`src/sourcemap/core`: round-trip, length, binary-search prune, quote shift, boundary safety) | — |
@@ -212,16 +212,16 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 
 ### Real-World MoonBit Ecosystem Integration Prototypes
 
-> Reproducible via `python examples/integrations/verify_integrations.py` ([`examples/integrations/README.md`](examples/integrations/README.md)). Both standalone modules consume published **`yzyqwd/moonleak@0.3.1`** from Mooncakes via a single import and are independently audited by **Python `json` + PyYAML 6.0.3**.
+> Reproducible via `python examples/integrations/verify_integrations.py` ([`examples/integrations/README.md`](examples/integrations/README.md)). Both standalone modules consume published **`yzyqwd/moonleak@0.3.2`** from Mooncakes via a single import and are independently audited by **Python `json` + PyYAML 6.0.3**.
 
-| Integration Prototype | Verification Scope | Observed Baseline vs. Integrated (`yzyqwd/moonleak@0.3.1`) | Release Median |
+| Integration Prototype | Verification Scope | Observed Baseline vs. Integrated (`yzyqwd/moonleak@0.3.2`) | Release Median |
 | :--- | :--- | :--- | ---: |
-| **[`moon_repomix_redactor`](examples/integrations/moon_repomix_redactor/)** | **Real upstream full `@repomix.pack()`** (`Delthin/moon_repomix@0.7.0` on materialized 9-file repo) | Upstream default excludes **4/8** configs whole (`SecurityFinding`) while **3/10** unique raw secrets (Base64 K8s + `hf_`/`gsk_`) appear in the final packed bundle; plain redaction breaks **4/8** YAML files in PyYAML 6.0.3. Opt-in `moonleak@0.3.1` + `@repomix.pack()` retains **9/9** files (**8/8** PyYAML/JSON valid, **0/10** bundle leaks, **0** upstream findings) and passes **9/9 deferred batch `ExactSnapshotVerified`** restores against the final expanded shared Vault | **165.83 ms** *(2× full `pack()` + tokenizer)* |
+| **[`moon_repomix_redactor`](examples/integrations/moon_repomix_redactor/)** | **Real upstream full `@repomix.pack()`** (`Delthin/moon_repomix@0.7.0` on materialized 9-file repo) | Upstream default excludes **4/8** configs whole (`SecurityFinding`) while **3/10** unique raw secrets (Base64 K8s + `hf_`/`gsk_`) appear in the final packed bundle; plain redaction breaks **4/8** YAML files in PyYAML 6.0.3. Opt-in `moonleak@0.3.2` + `@repomix.pack()` retains **9/9** files (**8/8** PyYAML/JSON valid, **0/10** bundle leaks, **0** upstream findings) and passes **9/9 deferred batch `ExactSnapshotVerified`** restores against the final expanded shared Vault | **165.83 ms** *(2× full `pack()` + tokenizer)* |
 | **[`maria_privacy_guard`](examples/integrations/maria_privacy_guard/)** | **Standalone contract-aligned prototype** (models `agent/agent_tool.mbt:80-115` single `rendered` channel; does *not* link upstream Maria binary) | On a 5-turn synthetic tool harness, reduces raw secrets in the modeled `rendered` payload from **5/5 → 0/5** (incl. 17B chunked stdout), passes **2/2** outbound & disk PyYAML/JSON checks, **2/2** deferred multi-turn `ExactSnapshotVerified` restores, drifted placeholder disk restore, PEM Line 6→9 recovery, and 5-char `StreamRestorer` | **26.55 ms** *(synthetic harness)* |
 
 ### Upstream MoonBit Ecosystem Contribution
 
-- Published [`yzyqwd/moonleak@0.3.1`](https://mooncakes.io/docs/yzyqwd/moonleak) to Mooncakes.io with a single-import root API (`scan`, `has_secrets`, `redact`, `redact_with_map`, `Engine::redact_with_vault_and_map`, `Vault::fingerprint_for` for shared-vault deferred restore, `StreamRestorer`, and 24 re-exported types).
+- Published [`yzyqwd/moonleak@0.3.2`](https://mooncakes.io/docs/yzyqwd/moonleak) to Mooncakes.io with a single-import root API (`scan`, `has_secrets`, `redact`, `redact_with_map`, `Engine::redact_with_vault_and_map`, `Vault::fingerprint_for` for shared-vault deferred restore, `StreamRestorer`, and 24 re-exported types).
 - Submitted upstream bug-fix PR [`moonbitlang/regexp.mbt#22`](https://github.com/moonbitlang/regexp.mbt/pull/22) fixing `Option::unwrap` panic in `is_word_char_at` when `\b`/`\B` is adjacent to UTF-16 surrogate pairs (non-BMP emoji), verified across all 4 MoonBit targets (`wasm`, `wasm-gc`, `js`, `native`).
 
 ---
@@ -231,9 +231,9 @@ let sarif = engine.report(engine.scan(raw_log, file="incident.log"), format=Sari
 - [x] **M1–M4**: Flat-DFA Aho-Corasick (`src/ac`), Shannon entropy (`src/entropy`), 222/222 Gitleaks TOML compiler (`src/rules`), scanning & Git Unified Diff engine (`src/scanner`), reversible `Vault`, SARIF 2.1.0 reporter, and Native CLI
 - [x] **M5–M6**: Nested Base64/URL decoding, offline GitHub CRC32 / JWT validators, `StreamRestorer`, encrypted-at-rest Vault (`PBKDF2+ChaCha20+HMAC-SHA256`, `0600`), tolerant drift restoration, and 240-fixture Gitleaks parity suite
 - [x] **M7–M8**: Zero-upload browser WASM Playground on GitHub Pages, same-host Gitleaks v8.30.1 throughput & AC ablation benchmarks, deterministic property tests, and GitHub Action / pre-commit templates
-- [x] **M9 (Route C — Syntax-Preserving SourceMap & Formal Verification)**: Bidirectional UTF-8 / UTF-16 `RedactionMap` with `O(log S)` lookup, CRLF/no-snapshot boundary enforcement, 3-state verified restore (`ExactSnapshotVerified` / `EditedBestEffort` / `Rejected`) with `vault_digest` binding & strict JSON invariant validation (`src/sourcemap`), document-level multiline JSON/YAML syntax preservation (anchors, tags, block `|2`, multiline plain/quoted/flow scalars), `moonleak locate` CLI, formal verification kernel (`src/sourcemap/core`, **12/12** goals proved by Z3 in CI), 39-config external-parser + 8-check vault-safety verification suite, dual-pane WASM Playground (`134.9 KB gzip-9`), and strict bounded `StreamRedactor`
+- [x] **M9 (Route C — Syntax-Preserving SourceMap & Formal Verification)**: Bidirectional UTF-8 / UTF-16 `RedactionMap` with `O(log S)` lookup, CRLF/no-snapshot boundary enforcement, 3-state verified restore (`ExactSnapshotVerified` / `EditedBestEffort` / `Rejected`) with `vault_digest` binding & strict JSON invariant validation (`src/sourcemap`), document-level multiline JSON/YAML syntax preservation (anchors, tags, block `|2`, multiline plain/quoted/flow scalars), `moonleak locate` CLI, formal verification kernel (`src/sourcemap/core`, **12/12** goals proved by Z3 in CI), 39-config external-parser + 8-check vault-safety verification suite, dual-pane WASM Playground (`136.0 KB gzip-9`), and strict bounded `StreamRedactor`
 - [x] **M10 (Route A — Fault-Preserving Privacy Minimal Reproducer)**: Pure MoonBit `src/repro` (memoized `ddmin` + strictly orthogonal 6-relation lattice + post-synthesis minimization + required `--expect-sig` default + experimental multi-line `--auto-sig` + `--forbid-sig` + two-layer zero-residual privacy audit), `moonleak repro` CLI, 20-case external-program CI suite (**11/11** clean-room pass & independent 1-minimality verification + **9/9** exact rejections), cross-platform release workflow, and upstream PR `moonbitlang/regexp.mbt#22`
-- [x] **M11 (Ecosystem Adoption & Mooncakes Publication)**: Single-import root public API + `Engine::redact_with_vault_and_map` + scoped `Vault::fingerprint_for` deferred batch verification, published **`yzyqwd/moonleak@0.3.1`** to Mooncakes.io, real upstream `Delthin/moon_repomix@0.7.0` full `pack()` integration benchmark, and contract-aligned `maria` middleware prototype *(**259/259** dual-target tests passing)*
+- [x] **M11 (Ecosystem Adoption & Mooncakes Publication)**: Single-import root public API + `Engine::redact_with_vault_and_map` + scoped `Vault::fingerprint_for` deferred batch verification, published **`yzyqwd/moonleak@0.3.2`** to Mooncakes.io, real upstream `Delthin/moon_repomix@0.7.0` full `pack()` integration benchmark, and contract-aligned `maria` middleware prototype *(**259/259** dual-target tests passing)*
 
 ---
 

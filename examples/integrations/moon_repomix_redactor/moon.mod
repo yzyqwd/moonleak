@@ -6,6 +6,6 @@ preferred_target = "native"
 
 import {
   "Delthin/moon_repomix@0.7.0",
-  "yzyqwd/moonleak@0.3.1",
+  "yzyqwd/moonleak@0.3.2",
   "moonbitlang/async@0.22.5",
 }

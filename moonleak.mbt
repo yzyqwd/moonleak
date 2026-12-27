@@ -47,7 +47,7 @@ pub using @repro {
 ///|
 /// Return the current MoonLeak library version.
 pub fn version() -> String {
-  "0.3.1"
+  "0.3.2"
 }
 
 ///|
@@ -140,8 +140,8 @@ pub fn redact_with_map(
 ///|
 /// High-level all-in-one facade combining MoonLeak's ruleset compiler,
 /// multi-stage scanner, reversible AI redaction vault, and multi-format reporter.
-pub struct Engine {
-  priv scanner : @scanner.Scanner
+struct Engine {
+  scanner : @scanner.Scanner
 }
 
 ///|

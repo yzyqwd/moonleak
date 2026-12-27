@@ -71,14 +71,14 @@ pub fn VaultError::message(self : VaultError) -> String {
 /// Reversible AI privacy redaction vault.
 /// Maps secrets to deterministic semantic placeholders before sending text
 /// to an LLM, and restores them losslessly on the LLM's reply.
-pub struct Vault {
-  priv entries : Array[VaultEntry]
-  priv secret_to_placeholder : Map[String, String]
-  priv placeholder_to_secret : Map[String, String]
-  priv counters : Map[String, Int32]
-  priv policy : RedactPolicy
-  priv mut source_orig_digest : String
-  priv mut source_view_digest : String
+struct Vault {
+  entries : Array[VaultEntry]
+  secret_to_placeholder : Map[String, String]
+  placeholder_to_secret : Map[String, String]
+  counters : Map[String, Int32]
+  policy : RedactPolicy
+  mut source_orig_digest : String
+  mut source_view_digest : String
 }
 
 ///|

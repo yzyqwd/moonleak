@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "yzyqwd/moonleak/src/ac"
 
 import {
@@ -10,9 +10,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct Automaton {
-  // private fields
-}
+type Automaton
 pub fn Automaton::contains_any(Self, String) -> Bool
 pub fn Automaton::find_all(Self, String) -> Array[Match]
 pub fn Automaton::find_matched_ids(Self, String) -> Array[Int32]

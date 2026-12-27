@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "yzyqwd/moonleak/src/vault"
 
 import {
@@ -38,18 +38,14 @@ pub(all) enum RedactStrategy {
   Partial
 }
 
-pub struct StreamRestorer {
-  // private fields
-}
+type StreamRestorer
 pub fn StreamRestorer::finish(Self) -> String
 pub fn StreamRestorer::new(Vault) -> Self
 pub fn StreamRestorer::push(Self, String) -> String
 pub fn StreamRestorer::push_bytes(Self, Bytes) -> String
 pub fn StreamRestorer::restored_count(Self) -> Int32
 
-pub struct Vault {
-  // private fields
-}
+type Vault
 pub fn Vault::allocate_for_finding(Self, @scanner.Finding, Map[String, Bool]) -> String
 pub fn Vault::bind_snapshot_digests(Self, String, String) -> Unit
 pub fn Vault::entries(Self) -> Array[VaultEntry]
