@@ -151,7 +151,7 @@ if @moonleak.has_secrets(raw_yaml, file="cfg.yaml") {
 }
 
 // 2. 高吞吐复用 Engine（多文件/多轮会话共享 Vault + 逐文件保留 RedactionMap）
-let engine = @moonleak.Engine::default(include_pii=true)
+let engine = try! @moonleak.Engine::default(include_pii=true)
 let vault = @moonleak.Vault::new()
 let (safe_a, map_a) = engine.redact_with_vault_and_map(file_a, vault, file="a.yaml")
 let (safe_b, map_b) = engine.redact_with_vault_and_map(file_b, vault, file="b.json")
